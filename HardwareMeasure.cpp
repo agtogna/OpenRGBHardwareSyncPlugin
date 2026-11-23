@@ -80,6 +80,7 @@ double HardwareMeasure::GetMeasure(const Hardware& /*Dev*/, const HardwareFeatur
 \*---------------------------------------------------------*/
 static const int   POLL_INTERVAL_MS = 1000;
 static const int   POLL_TIMEOUT_MS  = 2000;     /* background polling */
+static const int   READ_STALE_SECONDS = 5;      /* a reading older than this is "no data" (n/a) */
 static const int   INIT_TIMEOUT_MS  = 700;      /* startup runs on the UI thread, keep it short */
 static const int   STALE_SECONDS    = 30;       /* drop sensors the exporter stopped reporting */
 
@@ -482,7 +483,12 @@ bool HardwareMeasure::InitEndpoint()
                 {
                     std::lock_guard<std::mutex> lock(snapshot_mutex);
                     auto it = snapshot.find(key);
-                    return it == snapshot.end() ? std::numeric_limits<double>::quiet_NaN() : it->second.value;
+                    /* NaN = no data: never seen, or no scrape has held it for READ_STALE_SECONDS (outage) */
+                    if(it == snapshot.end() || std::chrono::steady_clock::now() - it->second.seen > std::chrono::seconds(READ_STALE_SECONDS))
+                    {
+                        return std::numeric_limits<double>::quiet_NaN();
+                    }
+                    return it->second.value;
                 };
 
                 by_group[s.group].push_back(feature);

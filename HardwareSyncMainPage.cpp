@@ -13,6 +13,7 @@
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QTimer>
+#include <cmath>
 #include "OpenRGBHardwareSyncPlugin.h"
 
 HardwareSyncMainPage::HardwareSyncMainPage(QWidget *parent) :
@@ -151,7 +152,7 @@ void HardwareSyncMainPage::OpenLiveReadings()
         for(size_t r = 0; r < rows.size(); r++)
         {
             double v = hm->GetMeasure(devices[rows[r].dev], devices[rows[r].dev].features[rows[r].feat]);
-            table->item((int)r, 2)->setText(QString::number(v, 'f', 2));
+            table->item((int)r, 2)->setText(std::isfinite(v) ? QString::number(v, 'f', 2) : QString("n/a"));
         }
     };
 
