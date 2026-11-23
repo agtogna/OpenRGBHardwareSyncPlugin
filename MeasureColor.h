@@ -26,6 +26,8 @@ public:
     json ToJson();
     void LoadJson(json);
 
+    float GetRange();   /* max - min, read under the lock */
+
     float min_value;
     float max_value;
 

@@ -272,6 +272,12 @@ void MeasureColor::Update()
     ui->preview->setPixmap(QPixmap::fromImage(new_image));
 }
 
+float MeasureColor::GetRange()
+{
+    std::lock_guard<std::mutex> lock(state_mutex);
+    return max_value - min_value;
+}
+
 std::tuple<float, QColor> MeasureColor::GetColor(double val, float last_idx, int fps)
 {
     std::lock_guard<std::mutex> lock(state_mutex);

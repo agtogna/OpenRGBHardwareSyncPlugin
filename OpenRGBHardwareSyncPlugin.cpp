@@ -286,6 +286,17 @@ void OpenRGBHardwareSyncPlugin::ProfileManagerUpdated(unsigned int /*update_reas
 
 void OpenRGBHardwareSyncPlugin::ResourceManagerUpdated(unsigned int update_reason)
 {
+    /*-----------------------------------------------------*\
+    | Detection start comes before OpenRGB frees its        |
+    | controllers: park the LED threads now, from any       |
+    | thread. The device list refresh restarts them.        |
+    \*-----------------------------------------------------*/
+    if(update_reason == RESOURCEMANAGER_UPDATE_REASON_DETECTION_STARTED)
+    {
+        MeasureEntry::SuspendAll();
+        return;
+    }
+
     if(!ui)
     {
         return;

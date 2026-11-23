@@ -19,6 +19,11 @@ MeasureEntry::MeasureEntry(QWidget *parent) :
 
     ui->devices_list->setLayout(new QVBoxLayout(ui->devices_list));
 
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex());
+        registry().insert(this);
+    }
+
     InitDevicesList();
 
     /*---------------------------------------------------------*\
@@ -44,8 +49,50 @@ MeasureEntry::~MeasureEntry()
     | Stop measures in destructor                               |
     \*---------------------------------------------------------*/
     Stop();
+
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex());
+        registry().erase(this);
+    }
+
     Clear();
     delete ui;
+}
+
+std::mutex& MeasureEntry::registry_mutex()
+{
+    static std::mutex m;
+    return m;
+}
+
+std::set<MeasureEntry*>& MeasureEntry::registry()
+{
+    static std::set<MeasureEntry*> s;
+    return s;
+}
+
+void MeasureEntry::Suspend()
+{
+    suspended = true;
+
+    /*-----------------------------------------------------*\
+    | Wait for an iteration in progress to finish           |
+    \*-----------------------------------------------------*/
+    std::lock_guard<std::mutex> lock(led_mutex);
+}
+
+void MeasureEntry::SuspendAll()
+{
+    /*-----------------------------------------------------*\
+    | Safe from any thread. Called before OpenRGB frees its |
+    | controllers; Start() (after the list refresh) resumes |
+    \*-----------------------------------------------------*/
+    std::lock_guard<std::mutex> lock(registry_mutex());
+
+    for(MeasureEntry* entry : registry())
+    {
+        entry->Suspend();
+    }
 }
 
 void MeasureEntry::InitDevicesList()
@@ -217,6 +264,7 @@ void MeasureEntry::Start()
     /*---------------------------------------------------------*\
     | Start measure and leds update threads                     |
     \*---------------------------------------------------------*/
+    suspended = false;
     running = true;
     measure_thread = new std::thread(&MeasureEntry::Tick, this);
     leds_thread = new std::thread(&MeasureEntry::UpdateLEDsThread, this);
@@ -364,6 +412,19 @@ void MeasureEntry::UpdateLEDsThread()
     \*---------------------------------------------------------*/
     while(running)
     {
+        /*-----------------------------------------------------*\
+        | One iteration runs under led_mutex, so SuspendAll()   |
+        | returns only when no controller is being written      |
+        \*-----------------------------------------------------*/
+        std::unique_lock<std::mutex> led_lock(led_mutex);
+
+        if(suspended)
+        {
+            led_lock.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+
         std::tuple<float, QColor> data = ui->measure_color->GetColor(measure, last_idx, fps);
 
         last_idx = std::get<0>(data);
@@ -374,7 +435,7 @@ void MeasureEntry::UpdateLEDsThread()
 
         std::set<RGBControllerInterface*> controllers;
 
-        int maxRange = ui->measure_color->max_value - ui->measure_color->min_value;
+        int maxRange = ui->measure_color->GetRange();
         float global_brightness = brightness/100.0;
 
         for(ControllerZone* controller_zone: controller_zones)
@@ -460,6 +521,8 @@ void MeasureEntry::UpdateLEDsThread()
         {
             controller->UpdateLEDs();
         }
+
+        led_lock.unlock();
 
         unsigned int sleep = 1000./fps;
         std::this_thread::sleep_for(std::chrono::milliseconds(sleep));

@@ -3,6 +3,8 @@
 
 #include <atomic>
 #include <thread>
+#include <mutex>
+#include <set>
 #include <QTimer>
 #include <QWidget>
 #include "ControllerZone.h"
@@ -24,6 +26,7 @@ public:
 
     void Start();
     void Stop();
+    static void SuspendAll();
     bool IsRunning();
     json ToJson();
     void Clear();
@@ -65,6 +68,11 @@ private:
     std::string name = "Untitled";
 
     std::atomic<bool> running{false};
+    std::atomic<bool> suspended{false};
+    std::mutex led_mutex;
+    void Suspend();
+    static std::mutex& registry_mutex();
+    static std::set<MeasureEntry*>& registry();
 
     std::map<ControllerZone*, ControllerZoneListItemWidget*> controller_zones_widgets;
     std::vector<ControllerZone*> controller_zones;
