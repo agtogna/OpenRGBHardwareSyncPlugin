@@ -17,6 +17,7 @@
 #include <limits>
 #include <set>
 #include "MetricsParser.h"
+#include "CompactFrame.h"
 #include "LogManager.h"
 #include "OpenRGBHardwareSyncPlugin.h"
 #endif
@@ -220,6 +221,24 @@ bool HardwareMeasure::OpenHttp(int timeout_ms)
 
         http_host.assign(uc.lpszHostName, uc.dwHostNameLength);
         http_path.assign(uc.lpszUrlPath, uc.dwUrlPathLength);
+
+        /*-------------------------------------------------*\
+        | Polling paths: /metrics -> /metrics_compact and   |
+        | /metrics_layout (same samples, values only).      |
+        | Only derived for a URL whose path is /metrics.    |
+        \*-------------------------------------------------*/
+        static const std::wstring FULL_SUFFIX = L"/metrics";
+        http_compact_path.clear();
+        http_layout_path.clear();
+        if(http_path.size() >= FULL_SUFFIX.size()
+           && http_path.compare(http_path.size() - FULL_SUFFIX.size(), FULL_SUFFIX.size(), FULL_SUFFIX) == 0)
+        {
+            http_compact_path = http_path + L"_compact";
+            http_compact_path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+            http_layout_path = http_path + L"_layout";
+            http_layout_path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+        }
+
         http_path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
         if(http_path.empty())
         {
@@ -246,8 +265,10 @@ bool HardwareMeasure::OpenHttp(int timeout_ms)
     return http_connect != nullptr;
 }
 
-bool HardwareMeasure::FetchEndpoint(std::string& body, int timeout_ms)
+bool HardwareMeasure::FetchPath(const std::wstring& path, std::string& body, int timeout_ms, unsigned long& status_code)
 {
+    status_code = 0;
+
     if(!OpenHttp(timeout_ms))
     {
         return false;
@@ -255,7 +276,7 @@ bool HardwareMeasure::FetchEndpoint(std::string& body, int timeout_ms)
 
     bool ok = false;
 
-    HINTERNET request = WinHttpOpenRequest((HINTERNET) http_connect, L"GET", http_path.c_str(), nullptr,
+    HINTERNET request = WinHttpOpenRequest((HINTERNET) http_connect, L"GET", path.c_str(), nullptr,
                                            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                            http_secure ? WINHTTP_FLAG_SECURE : 0);
     if(request)
@@ -266,6 +287,8 @@ bool HardwareMeasure::FetchEndpoint(std::string& body, int timeout_ms)
             DWORD code = 0, size = sizeof(code);
             WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                 WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
+            status_code = code;
+
             if(code == 200)
             {
                 body.clear();
@@ -295,9 +318,10 @@ bool HardwareMeasure::FetchEndpoint(std::string& body, int timeout_ms)
 
     /*-----------------------------------------------------*\
     | A failed request may mean a dead connection: drop it  |
-    | so the next call reconnects (the session is kept)     |
+    | so the next call reconnects (the session is kept).    |
+    | An HTTP error status means the connection is fine.    |
     \*-----------------------------------------------------*/
-    if(!ok && http_connect)
+    if(!ok && status_code == 0 && http_connect)
     {
         WinHttpCloseHandle((HINTERNET) http_connect);
         http_connect = nullptr;
@@ -306,10 +330,72 @@ bool HardwareMeasure::FetchEndpoint(std::string& body, int timeout_ms)
     return ok;
 }
 
+bool HardwareMeasure::FetchEndpoint(std::string& body, int timeout_ms)
+{
+    unsigned long code = 0;
+    return FetchPath(http_path, body, timeout_ms, code);
+}
+
+/*---------------------------------------------------------*\
+| Poll body as Prometheus text. Prefers the values-only     |
+| /metrics_compact (checksummed, layout cached) and falls   |
+| back to the full endpoint when the exporter is older.     |
+| A corrupt or mismatched frame only skips this poll.       |
+\*---------------------------------------------------------*/
+bool HardwareMeasure::FetchPollText(std::string& text, int timeout_ms)
+{
+    if(!http_compact_path.empty())
+    {
+        std::string raw;
+        unsigned long code = 0;
+
+        if(FetchPath(http_compact_path, raw, timeout_ms, code))
+        {
+            CompactFrame values;
+            std::string why;
+
+            if(!ParseFrame(raw, values, why))
+            {
+                return false;
+            }
+
+            if(compact_layout.id != values.id)
+            {
+                std::string lraw;
+                CompactFrame fresh;
+                if(!FetchPath(http_layout_path, lraw, timeout_ms, code) || !ParseFrame(lraw, fresh, why))
+                {
+                    return false;
+                }
+                compact_layout = fresh;
+            }
+
+            if(JoinFrames(compact_layout, values, text, why))
+            {
+                return true;
+            }
+
+            compact_layout = CompactFrame();        /* refetch next poll */
+            return false;
+        }
+
+        if(code != 404)
+        {
+            return false;
+        }
+
+        /* exporter without /metrics_compact */
+        http_compact_path.clear();
+    }
+
+    return FetchEndpoint(text, timeout_ms);
+}
+
 bool HardwareMeasure::RefreshSnapshot()
 {
     std::string body;
-    if(!FetchEndpoint(body, POLL_TIMEOUT_MS))
+    /* names were captured at init: poll the compact endpoint, the key does not depend on the join tables */
+    if(!FetchPollText(body, POLL_TIMEOUT_MS))
     {
         return false;
     }

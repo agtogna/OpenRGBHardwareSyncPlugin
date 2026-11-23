@@ -20,6 +20,7 @@
 #include <thread>
 #include <unordered_map>
 #include <chrono>
+#include "CompactFrame.h"
 #elif __linux__
 
 #include <mutex>
@@ -84,6 +85,8 @@ private:
     bool FetchEndpoint(std::string& body, int timeout_ms);
     bool OpenHttp(int timeout_ms);
     void CloseHttp();
+    bool FetchPath(const std::wstring& path, std::string& body, int timeout_ms, unsigned long& status_code);
+    bool FetchPollText(std::string& text, int timeout_ms);
     bool RefreshSnapshot();
     bool InitEndpoint();
     void InitLHWM();
@@ -105,6 +108,9 @@ private:
     void*                                   http_connect = nullptr;
     std::wstring                            http_host;
     std::wstring                            http_path;
+    std::wstring                            http_compact_path;  /* /metrics_compact, empty = not available */
+    std::wstring                            http_layout_path;   /* /metrics_layout */
+    CompactFrame                            compact_layout;     /* last verified layout */
     unsigned short                          http_port    = 0;
     bool                                    http_secure  = false;
     std::thread                             poll_thread;

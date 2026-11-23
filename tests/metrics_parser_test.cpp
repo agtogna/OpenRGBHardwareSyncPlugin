@@ -3,6 +3,7 @@
 // Build (gcc):   g++ -std=c++17 -I.. metrics_parser_test.cpp -o metrics_parser_test
 #include <cstdio>
 #include "MetricsParser.h"
+#include "CompactFrame.h"
 
 static int failures = 0;
 
@@ -56,6 +57,63 @@ int main()
     CHECK(!ParseSensors("", sensors, why));
     CHECK(!ParseSensors("# only a comment\n", sensors, why));
 
+    // 6. Body without join tables (as rebuilt from /metrics_compact): no join tables, same keys, still parses.
+    const std::string lean =
+        "freenode_schema_version 1\n"
+        "node_hwmon_temp_celsius{chip=\"c0\",sensor=\"t1\"} 60\n"
+        "node_ratio{chip=\"c0\",sensor=\"load\"} 0.25\n";
+    std::vector<SensorSample> lean_sensors;
+    CHECK(ParseSensors(good, sensors, why));
+    CHECK(ParseSensors(lean, lean_sensors, why));
+    CHECK(lean_sensors.size() == 2);
+    const SensorSample* lt = Find(lean_sensors, "node_hwmon_temp_celsius");
+    const SensorSample* ft = Find(sensors, "node_hwmon_temp_celsius");
+    CHECK(lt && ft && lt->key == ft->key && lt->value == 60);
+
+
+    // 7. Compact frames (/metrics_compact + /metrics_layout), built the way the exporter does.
+    {
+        CHECK(Crc32("123456789", 9) == 0xCBF43926u);
+
+        auto frame = [](const std::string& id, const std::vector<std::string>& lines)
+        {
+            std::string b = "L" + id + "\n";
+            for(const std::string& l : lines) b += l + "\n";
+            return b + "C" + Hex8(Crc32(b.data(), b.size())) + "\n";
+        };
+
+        const std::vector<std::string> keys =
+        {
+            "freenode_schema_version",
+            "node_hwmon_temp_celsius{chip=\"c0\",sensor=\"t1\"}",
+            "node_network_receive_bytes_total{device=\"Ethernet 2\"}"
+        };
+        const std::string id = LayoutId(keys);
+        const std::string lay = frame(id, keys);
+        const std::string val = frame(id, {"1", "60", "7"});
+
+        CompactFrame L, V;
+        CHECK(ParseFrame(lay, L, why) && ParseFrame(val, V, why));
+        std::string text;
+        CHECK(JoinFrames(L, V, text, why));
+        CHECK(text == "freenode_schema_version 1\n"
+                      "node_hwmon_temp_celsius{chip=\"c0\",sensor=\"t1\"} 60\n"
+                      "node_network_receive_bytes_total{device=\"Ethernet 2\"} 7\n");
+        CHECK(ParseSensors(text, sensors, why) && sensors.size() == 1 && sensors[0].value == 60);
+
+        std::string bad = val;
+        bad[11] = '9';                                      // flip a value byte: CRC must catch it
+        CHECK(!ParseFrame(bad, V, why));
+        CHECK(!ParseFrame(val.substr(0, val.size() - 5), V, why));   // truncated
+        CHECK(!ParseFrame("", V, why));
+
+        CompactFrame other;                                 // values of a different layout
+        CHECK(ParseFrame(frame("deadbeef", {"1", "2", "3"}), other, why));
+        CHECK(!JoinFrames(L, other, text, why));
+        CompactFrame shorter;                               // layout that lost a key
+        CHECK(ParseFrame(frame(id, {"a", "b"}), shorter, why));
+        CHECK(!JoinFrames(shorter, V, text, why));
+    }
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

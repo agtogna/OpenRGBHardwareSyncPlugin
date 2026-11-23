@@ -127,6 +127,7 @@ HEADERS +=                                                                      
     HardwareSyncMainPage.h                                                                      \
     MeasureColor.h                                                                              \
     MetricsParser.h                                                                             \
+    CompactFrame.h                                                                              \
     MeasureEntry.h                                                                            \
     OpenRGBHardwareSyncPlugin.h                                                                 \
     HardwareMeasure.h                                                                           \
