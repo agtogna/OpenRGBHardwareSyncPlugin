@@ -373,6 +373,7 @@ bool HardwareMeasure::FetchPollText(std::string& text, int timeout_ms)
 
             if(JoinFrames(compact_layout, values, text, why))
             {
+                poll_compact = true;
                 return true;
             }
 
@@ -387,19 +388,58 @@ bool HardwareMeasure::FetchPollText(std::string& text, int timeout_ms)
 
         /* exporter without /metrics_compact */
         http_compact_path.clear();
+        poll_compact = false;
     }
 
     return FetchEndpoint(text, timeout_ms);
+}
+
+std::string HardwareMeasure::GetPollInfo() const
+{
+    if(poll_full_name.empty())
+    {
+        return std::string();
+    }
+
+    std::string info = "polling " + (poll_compact ? poll_compact_name : poll_full_name);
+
+    if(!poll_compact && !poll_compact_name.empty())
+    {
+        info += " (exporter has no /metrics_compact)";
+    }
+
+    int ms = poll_last_ms;
+    if(ms >= 0)
+    {
+        info += ", last request " + std::to_string(ms) + " ms";
+    }
+
+    long long ok = poll_last_ok_ms;
+    if(ok >= 0)
+    {
+        long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        char age[32];
+        snprintf(age, sizeof(age), "%.1f", (now - ok) / 1000.0);
+        info += std::string(", last update ") + age + " s ago";
+    }
+    else
+    {
+        info += ", no update yet";
+    }
+
+    return info;
 }
 
 bool HardwareMeasure::RefreshSnapshot()
 {
     std::string body;
     /* names were captured at init: poll the compact endpoint, the key does not depend on the join tables */
+    const auto t0 = std::chrono::steady_clock::now();
     if(!FetchPollText(body, POLL_TIMEOUT_MS))
     {
         return false;
     }
+    poll_last_ms = (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
 
     std::vector<SensorSample> sensors;
     std::string why;
@@ -424,6 +464,7 @@ bool HardwareMeasure::RefreshSnapshot()
         r.value    = s.value;
         r.seen     = now;
     }
+    poll_last_ok_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
 
     for(auto it = snapshot.begin(); it != snapshot.end(); )
     {
@@ -516,6 +557,14 @@ bool HardwareMeasure::InitEndpoint()
         }
 
         status = "Using metrics endpoint " + endpoint_url;
+
+        /* URL paths are ASCII: narrow copies for the UI (compact path keeps its query string) */
+        poll_full_name.assign(http_path.begin(), http_path.end());
+        poll_compact_name.assign(http_compact_path.begin(), http_compact_path.end());
+        poll_compact    = !http_compact_path.empty();
+        poll_last_ms    = -1;
+        poll_last_ok_ms = -1;
+
         poll_thread = std::thread(&HardwareMeasure::PollThread, this);
         return true;
     }

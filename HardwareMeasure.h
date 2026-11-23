@@ -72,6 +72,9 @@ public:
 
     /* Re-run endpoint discovery after a failed start. UI thread only. */
     bool Retry();
+
+    /* e.g. "polling /metrics_compact, last request 12 ms, last update 0.4 s ago". Empty when not using the endpoint. */
+    std::string GetPollInfo() const;
 #endif
 
 private:
@@ -117,6 +120,13 @@ private:
     std::mutex                              poll_mutex;
     std::condition_variable                 poll_cv;
     std::atomic<bool>                       poll_stop{false};
+
+    /* poll diagnostics: written by the poll thread, read by the UI */
+    std::string                             poll_compact_name;  /* narrow copy of http_compact_path, set before the thread starts */
+    std::string                             poll_full_name;     /* narrow copy of http_path */
+    std::atomic<bool>                       poll_compact{false};
+    std::atomic<int>                        poll_last_ms{-1};   /* duration of the last successful poll request, -1 = none yet */
+    std::atomic<long long>                  poll_last_ok_ms{-1};/* steady_clock ms of the last successful scrape */
 
     std::map<std::string, std::pair<int,int>> IdentifierToIdx;     /* identifier -> (hardware, feature) */
 

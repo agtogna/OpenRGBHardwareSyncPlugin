@@ -192,6 +192,17 @@ void HardwareSyncMainPage::OpenSensorSettings()
 
     QVBoxLayout* layout = new QVBoxLayout(&dialog);
 
+    HardwareMeasure* hm = OpenRGBHardwareSyncPlugin::hm;
+    QString current_text = "Current source: " + (hm ? QString::fromStdString(hm->GetStatus()) : QString("none"));
+    if(hm && !hm->GetPollInfo().empty())
+    {
+        current_text += "\n" + QString::fromStdString(hm->GetPollInfo());
+    }
+    QLabel* current = new QLabel(current_text);
+    current->setWordWrap(true);
+    current->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(current);
+
     layout->addWidget(new QLabel("Metrics endpoint URL (Prometheus text format):"));
     QLineEdit* url_edit = new QLineEdit(QString::fromStdString(url));
     layout->addWidget(url_edit);
