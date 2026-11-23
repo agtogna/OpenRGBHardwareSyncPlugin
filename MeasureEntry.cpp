@@ -1,5 +1,9 @@
+#include <algorithm>
+#include <chrono>
+#include <map>
 #include <set>
 #include <thread>
+#include <vector>
 #include "ControllerZoneManager.h"
 #include "MeasureEntry.h"
 #include "OpenRGBHardwareSyncPlugin.h"
@@ -410,6 +414,16 @@ void MeasureEntry::UpdateLEDsThread()
     /*---------------------------------------------------------*\
     | LEDs thread                                               |
     \*---------------------------------------------------------*/
+    /*---------------------------------------------------------*\
+    | Last colors written per zone. Every SetZoneColor takes    |
+    | the controller's exclusive AccessMutex, so unchanged LEDs |
+    | are skipped; everything is rewritten once a second in     |
+    | case something else changed the controller.               |
+    \*---------------------------------------------------------*/
+    static const RGBColor NOT_WRITTEN = 0xFFFFFFFF;
+    std::map<ControllerZone*, std::vector<RGBColor>> last_written;
+    auto last_refresh = std::chrono::steady_clock::now();
+
     while(running)
     {
         /*-----------------------------------------------------*\
@@ -420,9 +434,18 @@ void MeasureEntry::UpdateLEDsThread()
 
         if(suspended)
         {
+            /* the zone list may be rebuilt while parked: forget the cache */
+            last_written.clear();
             led_lock.unlock();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const bool force = (now - last_refresh) >= std::chrono::seconds(1);
+        if(force)
+        {
+            last_refresh = now;
         }
 
         std::tuple<float, QColor> data = ui->measure_color->GetColor(measure, last_idx, fps);
@@ -453,6 +476,31 @@ void MeasureEntry::UpdateLEDsThread()
             unsigned int startIdx = controller_zone->start_idx();
             unsigned int ledsCount = controller_zone->leds_count();
             unsigned int zoneLedCount =  controller_zone->controller->GetZoneLEDsCount(controller_zone->zone_idx);
+
+            std::vector<RGBColor>& cache = last_written[controller_zone];
+            if(cache.size() != zoneLedCount)
+            {
+                cache.assign(zoneLedCount, NOT_WRITTEN);
+            }
+
+            bool zone_changed = false;
+
+            /* write one LED only when it differs from what was last sent */
+            auto write_led = [&](unsigned int led, RGBColor rgb)
+            {
+                if(led >= zoneLedCount)
+                {
+                    return;
+                }
+                if(!force && cache[led] == rgb)
+                {
+                    return;
+                }
+                controller_zone->controller->SetZoneColor(controller_zone->zone_idx, led, rgb);
+                cache[led]   = rgb;
+                zone_changed = true;
+            };
+
             if(controller_zone->is_percentage_fill)
             {
                 double ledScale = 1.0 * maxRange / ledsCount;
@@ -482,15 +530,18 @@ void MeasureEntry::UpdateLEDsThread()
                         {
                             break;
                         }
-                        controller_zone->controller->SetZoneColor(controller_zone->zone_idx, startIdx + led_id, rgb);
+                        write_led(startIdx + led_id, rgb);
                     }
                     else
                     {
-                        controller_zone->controller->SetZoneColor(controller_zone->zone_idx, led_id, rgb);
+                        write_led(led_id, rgb);
                     }
                 }
 
-                controllers.insert(controller_zone->controller);
+                if(zone_changed)
+                {
+                    controllers.insert(controller_zone->controller);
+                }
             }
             /*---------------------------------------------------------*\
             | Normal mode (plain color)                                 |
@@ -506,14 +557,20 @@ void MeasureEntry::UpdateLEDsThread()
                         {
                             break;
                         }
-                        controller_zone->controller->SetZoneColor(controller_zone->zone_idx, startIdx + led_id, rgb);
+                        write_led(startIdx + led_id, rgb);
                     }
                 }
-                else
+                else if(force || std::any_of(cache.begin(), cache.end(), [rgb](RGBColor c){ return c != rgb; }))
                 {
                     controller_zone->controller->SetAllZoneColors(controller_zone->zone_idx, rgb);
+                    std::fill(cache.begin(), cache.end(), rgb);
+                    zone_changed = true;
                 }
-                controllers.insert(controller_zone->controller);
+
+                if(zone_changed)
+                {
+                    controllers.insert(controller_zone->controller);
+                }
             }
         }
 
