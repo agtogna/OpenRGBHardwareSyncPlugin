@@ -26,7 +26,7 @@ int main()
 
     // 1. Good body: temp sensor + ratio sensor + duplicate line.
     const std::string good =
-        "freenode_schema_version 1\n"
+        "freenode_schema_version 2\n"
         "node_hwmon_chip_names{chip=\"c0\",chip_name=\"CPU\"} 1\n"
         "node_hwmon_sensor_label{chip=\"c0\",sensor=\"t1\",label=\"Core\"} 1\n"
         "node_hwmon_temp_celsius{chip=\"c0\",sensor=\"t1\"} 55.5\n"
@@ -43,11 +43,17 @@ int main()
     CHECK(r && r->value == 50.0);                       // ratio shown as percent
 
     // 2. Unsupported schema version.
-    CHECK(!ParseSensors("freenode_schema_version 2\nnode_hwmon_temp_celsius{chip=\"a\",sensor=\"b\"} 1\n", sensors, why));
+    CHECK(!ParseSensors("freenode_schema_version 3\nnode_hwmon_temp_celsius{chip=\"a\",sensor=\"b\"} 1\n", sensors, why));
     CHECK(why.find("not supported") != std::string::npos);
 
+    // 2b. Schema 2 layout keys carry a "label" label: it names the sensor but stays out of the key.
+    CHECK(ParseSensors("freenode_schema_version 2\nnode_hwmon_fan_rpm{chip=\"c0\",sensor=\"fan1\",label=\"Back\"} 900\n", sensors, why));
+    CHECK(sensors.size() == 1 && sensors[0].name == "Back (hwmon_fan_rpm)");
+    CHECK(sensors[0].key == "node_hwmon_fan_rpm{chip=c0,sensor=fan1,}");
+    CHECK(!ParseSensors("freenode_schema_version 1\nnode_hwmon_temp_celsius{chip=\"a\",sensor=\"b\"} 1\n", sensors, why));   // schema 1 is no longer supported
+
     // 3. Engine not found.
-    CHECK(!ParseSensors("freenode_schema_version 1\nnode_fancontrol_engine_found 0\n", sensors, why));
+    CHECK(!ParseSensors("freenode_schema_version 2\nnode_fancontrol_engine_found 0\n", sensors, why));
     CHECK(why.find("engine") != std::string::npos);
 
     // 4. Missing schema metric.
@@ -59,7 +65,7 @@ int main()
 
     // 6. Body without join tables (as rebuilt from /metrics_compact): no join tables, same keys, still parses.
     const std::string lean =
-        "freenode_schema_version 1\n"
+        "freenode_schema_version 2\n"
         "node_hwmon_temp_celsius{chip=\"c0\",sensor=\"t1\"} 60\n"
         "node_ratio{chip=\"c0\",sensor=\"load\"} 0.25\n";
     std::vector<SensorSample> lean_sensors;
@@ -90,13 +96,13 @@ int main()
         };
         const std::string id = LayoutId(keys);
         const std::string lay = frame(id, keys);
-        const std::string val = frame(id, {"1", "60", "7"});
+        const std::string val = frame(id, {"2", "60", "7"});
 
         CompactFrame L, V;
         CHECK(ParseFrame(lay, L, why) && ParseFrame(val, V, why));
         std::string text;
         CHECK(JoinFrames(L, V, text, why));
-        CHECK(text == "freenode_schema_version 1\n"
+        CHECK(text == "freenode_schema_version 2\n"
                       "node_hwmon_temp_celsius{chip=\"c0\",sensor=\"t1\"} 60\n"
                       "node_network_receive_bytes_total{device=\"Ethernet 2\"} 7\n");
         CHECK(ParseSensors(text, sensors, why) && sensors.size() == 1 && sensors[0].value == 60);

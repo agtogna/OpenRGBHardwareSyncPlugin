@@ -17,7 +17,7 @@
 | node_hwmon_sensor_label and node_disk_info. The data is   |
 | used only if freenode_schema_version is supported.        |
 \*---------------------------------------------------------*/
-inline const double SUPPORTED_SCHEMA_VERSION = 1;
+inline const double SUPPORTED_SCHEMA_VERSION = 2;
 
 struct MetricSample
 {
@@ -274,7 +274,11 @@ inline bool ParseSensors(const std::string& body, std::vector<SensorSample>& sen
                 auto sl = sensor_labels.find(chip + "/" + sensor);
 
                 out.group = (cn != chip_names.end() && !cn->second.empty()) ? cn->second : chip;
-                out.name  = ((sl != sensor_labels.end() && !sl->second.empty()) ? sl->second : sensor) + " (" + type + ")";
+                /* /metrics_layout keys carry the display name as a "label" label (the join tables are absent there) */
+                const std::string inline_label = Label(s, "label");
+
+                out.name  = (!inline_label.empty() ? inline_label
+                             : (sl != sensor_labels.end() && !sl->second.empty()) ? sl->second : sensor) + " (" + type + ")";
                 matched   = true;
                 break;
             }
@@ -320,6 +324,10 @@ inline bool ParseSensors(const std::string& body, std::vector<SensorSample>& sen
         out.key = s.metric + "{";
         for(const auto& kv : s.labels)
         {
+            if(kv.first == "label")
+            {
+                continue;       /* display name only: a rename must not change the id */
+            }
             out.key += kv.first + "=" + kv.second + ",";
         }
         out.key += "}";
