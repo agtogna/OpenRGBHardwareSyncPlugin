@@ -9,6 +9,9 @@
 \*---------------------------------------------------------*/
 
 #include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QThread>
 #include "LogManager.h"
 #include "OpenRGBHardwareSyncPlugin.h"
@@ -68,14 +71,36 @@ void OpenRGBHardwareSyncPlugin::Load(OpenRGBPluginAPIInterface* api_interface_pt
     \*-----------------------------------------------------*/
     LOG_INFO("[OpenRGBHardwareSyncPlugin] version %s (%s), build date %s", VERSION_STRING, GIT_COMMIT_ID, GIT_COMMIT_DATE);
 
-#ifdef _WIN32
-    can_load = QFile(QCoreApplication::applicationDirPath()+"\\lhwm-wrapper.dll").exists();
-#endif
-
-    if(can_load)
+    try
     {
         hm = new HardwareMeasure();
     }
+    catch(...)
+    {
+        LOG_ERROR("[OpenRGBHardwareSyncPlugin] Failed to initialize the hardware measures, the plugin is disabled.");
+        hm       = nullptr;
+        can_load = false;
+        return;
+    }
+
+#ifdef _WIN32
+    /*-----------------------------------------------------*\
+    | On Windows the plugin works if the metrics endpoint   |
+    | answers with a compatible schema, or if the LHWM      |
+    | fallback is available. Otherwise the tab explains why |
+    | and the plugin stays inert instead of failing         |
+    \*-----------------------------------------------------*/
+    can_load = hm->IsAvailable();
+
+    if(can_load)
+    {
+        LOG_INFO("[OpenRGBHardwareSyncPlugin] %s", hm->GetStatus().c_str());
+    }
+    else
+    {
+        LOG_WARNING("[OpenRGBHardwareSyncPlugin] No sensor source: %s", hm->GetStatus().c_str());
+    }
+#endif
 }
 
 QWidget* OpenRGBHardwareSyncPlugin::GetWidget()
@@ -86,22 +111,77 @@ QWidget* OpenRGBHardwareSyncPlugin::GetWidget()
 
         ui = new HardwareSyncMainPage(nullptr);
 
+        /*-----------------------------------------------------*\
+        | A profile may have loaded before the ui existed: apply |
+        | its measures now, then stop holding them aside         |
+        \*-----------------------------------------------------*/
+        if(!measures_passthrough.is_null())
+        {
+            ui->LoadMeasures(measures_passthrough);
+            measures_passthrough = nlohmann::json();
+        }
+
         return ui;
     }
     else
     {
         QLabel* label = new QLabel(
             "<h1>Cannot load the plugin.</h1>"
-            "<p>Make sure you downloaded <a href=\"https://gitlab.com/api/v4/projects/25437611/jobs/artifacts/master/raw/x64/Release/lhwm-wrapper.dll?job=main_build\">lhwm-wrapper.dll</a></p>"
-            "<p>Place this DLL inside  <b>" + QCoreApplication::applicationDirPath() +  "</b> and restart OpenRGB.</p>"
+            "<p>" + QString::fromStdString(hm ? hm->GetStatus() : std::string()).toHtmlEscaped() + "</p>"
+            "<p>Either start the metrics endpoint (see <i>endpoint_url</i> under <i>HardwareSync</i> in OpenRGB.json), or enable <i>lhwm_fallback</i> and make sure <i>lhwm-wrapper.dll</i> is available.</p>"
+            "<p>The DLL is also bundled in the plugin repo under <b>dependencies/lhwm-cpp-wrapper/x64/Release/</b>; prefer that copy. "
+            "Only download it from a source you trust, and verify its checksum.</p>"
+            "<p>Place this DLL inside  <b>" + QCoreApplication::applicationDirPath().toHtmlEscaped() +  "</b> and restart OpenRGB, or click Retry.</p>"
         );
 
         label->setTextFormat(Qt::RichText);
-        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        label->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+        label->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::TextSelectableByMouse);
         label->setOpenExternalLinks(true);
+        label->setWordWrap(true);
 
-        return label;
+        QPushButton* retry = new QPushButton("Retry");
+
+        container = new QWidget();
+        QVBoxLayout* layout = new QVBoxLayout(container);
+        layout->addWidget(label);
+        layout->addWidget(retry, 0, Qt::AlignLeft);
+        layout->addStretch();
+
+#ifdef _WIN32
+        connect(retry, &QPushButton::clicked, container, [this, label, retry, layout]()
+        {
+            if(hm && (hm->Retry() || hm->IsAvailable()))
+            {
+                can_load = true;
+
+                api->WaitForDetection();
+
+                ui = new HardwareSyncMainPage(nullptr);
+
+                if(!measures_passthrough.is_null())
+                {
+                    ui->LoadMeasures(measures_passthrough);
+                    measures_passthrough = nlohmann::json();
+                }
+
+                layout->removeWidget(label);
+                layout->removeWidget(retry);
+                label->deleteLater();
+                retry->deleteLater();
+
+                layout->addWidget(ui);
+            }
+            else if(hm)
+            {
+                label->setText(
+                    "<h1>Cannot load the plugin.</h1>"
+                    "<p>" + QString::fromStdString(hm->GetStatus()).toHtmlEscaped() + "</p>"
+                );
+            }
+        });
+#endif
+
+        return container;
     }
 }
 
@@ -112,13 +192,22 @@ QMenu* OpenRGBHardwareSyncPlugin::GetTrayMenu()
 
 void OpenRGBHardwareSyncPlugin::Unload()
 {
-    ui->StopAll();
+    if(ui)
+    {
+        ui->StopAll();
+    }
 
     LOG_INFO("[OpenRGBHardwareSyncPlugin] Unloaded.");
 }
 
 void OpenRGBHardwareSyncPlugin::OnProfileAboutToLoad()
 {
+    if(!ui)
+    {
+        measures_passthrough = nlohmann::json();
+        return;
+    }
+
     if(QThread::currentThread() == this->thread())
     {
         ui->Clear();
@@ -135,6 +224,16 @@ void OpenRGBHardwareSyncPlugin::OnProfileLoad(nlohmann::json profile_data)
     {
         json measures_data = profile_data["measures"];
 
+        /*-----------------------------------------------------*\
+        | No sensor source, so no ui: keep the saved measures   |
+        | untouched so saving the profile does not lose them    |
+        \*-----------------------------------------------------*/
+        if(!ui)
+        {
+            measures_passthrough = measures_data;
+            return;
+        }
+
         if(QThread::currentThread() == this->thread())
         {
             ui->LoadMeasures(measures_data);
@@ -149,6 +248,16 @@ void OpenRGBHardwareSyncPlugin::OnProfileLoad(nlohmann::json profile_data)
 nlohmann::json OpenRGBHardwareSyncPlugin::OnProfileSave()
 {
     nlohmann::json profile_data;
+
+    if(!ui)
+    {
+        if(!measures_passthrough.is_null())
+        {
+            profile_data["measures"] = measures_passthrough;
+        }
+
+        return(profile_data);
+    }
 
     std::vector<nlohmann::json> v;
 

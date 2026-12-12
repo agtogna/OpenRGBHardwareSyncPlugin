@@ -184,16 +184,21 @@ win32:UI_DIR      = _intermediate_$$DESTDIR/.ui
 win32:contains(QMAKE_TARGET.arch, x86_64) {
     LIBS +=                                                                                     \
         -lws2_32                                                                                \
+        -lwinhttp                                                                               \
         -lole32                                                                                 \
 }
 
 win32:contains(QMAKE_TARGET.arch, x86) {
     LIBS +=                                                                                     \
         -lws2_32                                                                                \
+        -lwinhttp                                                                               \
         -lole32                                                                                 \
 }
 
-win32:DEFINES +=                                                                                \
+# /EHa so catch(...) also catches the structured exceptions a failing C++/CLI lhwm wrapper raises
+win32:QMAKE_CXXFLAGS_EXCEPTIONS_ON = -EHa
+
+win32:DEFINES +=                                                                              \
     _MBCS                                                                                       \
     WIN32                                                                                       \
     _CRT_SECURE_NO_WARNINGS                                                                     \

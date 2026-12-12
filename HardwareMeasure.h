@@ -14,6 +14,12 @@
 #include <QString>
 #include <QFile>
 #include <QCoreApplication>
+#include <atomic>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <unordered_map>
+#include <chrono>
 #elif __linux__
 
 #include <mutex>
@@ -42,6 +48,10 @@ struct Hardware
     int DeviceIndex;
 };
 
+#ifdef _WIN32
+inline constexpr const char* HWSYNC_DEFAULT_ENDPOINT = "http://127.0.0.1:9117/metrics";
+#endif
+
 class HardwareMeasure
 {
 public:
@@ -52,22 +62,61 @@ public:
     std::vector<Hardware> GetAvailableDevices();
     double GetMeasure(const Hardware&, const HardwareFeature&);
 
+    bool IsAvailable() const { return !HardwareList.empty(); }
+    std::string GetStatus() const { return status; }
+
 #ifdef _WIN32
     int GetHardwareIndex(std::string identifier);
     int GetHardwareFeatureIndex(std::string identifier);
+
+    /* Re-run endpoint discovery after a failed start. UI thread only. */
+    bool Retry();
 #endif
 
 private:
     std::vector<Hardware> HardwareList;
-
-    double GetRamUsagePercent();
-    double GetCPURate();
+    std::string status;
 
     #ifdef _WIN32
-    std::map<std::string, int> IdentifierToHardwareDropdownIdx;
-    std::map<std::string, int> IdentifierToFeatureDropdownIdx;
+    /*-----------------------------------------------------*\
+    | Endpoint (Prometheus text format) backend             |
+    \*-----------------------------------------------------*/
+    bool FetchEndpoint(std::string& body, int timeout_ms);
+    bool OpenHttp(int timeout_ms);
+    void CloseHttp();
+    bool RefreshSnapshot();
+    bool InitEndpoint();
+    void InitLHWM();
+    void InitFallback();
+    void PollThread();
+
+    std::string                             endpoint_url;
+    bool                                    lhwm_fallback = true;
+    std::mutex                              snapshot_mutex;
+    struct Reading
+    {
+        double value = 0.0;
+        std::chrono::steady_clock::time_point seen;     /* last scrape that held this sensor */
+    };
+    std::unordered_map<std::string, Reading> snapshot;
+
+    /* persistent WinHTTP handles (HINTERNET), used by one thread at a time */
+    void*                                   http_session = nullptr;
+    void*                                   http_connect = nullptr;
+    std::wstring                            http_host;
+    std::wstring                            http_path;
+    unsigned short                          http_port    = 0;
+    bool                                    http_secure  = false;
+    std::thread                             poll_thread;
+    std::mutex                              poll_mutex;
+    std::condition_variable                 poll_cv;
+    std::atomic<bool>                       poll_stop{false};
+
+    std::map<std::string, std::pair<int,int>> IdentifierToIdx;     /* identifier -> (hardware, feature) */
 
     #elif __linux__
+    double GetRamUsagePercent();
+    double GetCPURate();
     int read_meminfo(int*, int*);
     struct sysinfo info;
 

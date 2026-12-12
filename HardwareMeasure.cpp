@@ -7,11 +7,37 @@
 
 #ifndef _WIN32
 #include "error.h"
+#else
+#define NOMINMAX
+#include <windows.h>
+#include <winhttp.h>
+#include <cstdlib>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <set>
+#include "MetricsParser.h"
+#include "LogManager.h"
+#include "OpenRGBHardwareSyncPlugin.h"
 #endif
 
 HardwareMeasure::~HardwareMeasure()
 {
+#ifdef _WIN32
+    {
+        /* hold the lock so the poll thread cannot miss the wakeup */
+        std::lock_guard<std::mutex> lock(poll_mutex);
+        poll_stop = true;
+    }
+    poll_cv.notify_all();
 
+    if(poll_thread.joinable())
+    {
+        poll_thread.join();
+    }
+
+    CloseHttp();
+#endif
 }
 
 std::vector<Hardware> HardwareMeasure::GetAvailableDevices()
@@ -39,8 +65,429 @@ double HardwareMeasure::GetMeasure(const Hardware& /*Dev*/, const HardwareFeatur
 
 #ifdef _WIN32
 
+/*---------------------------------------------------------*\
+| Windows sources:                                          |
+|   1. Prometheus-format metrics endpoint (default)         |
+|   2. LibreHardwareMonitor wrapper, only as a fallback     |
+|      and only when enabled in the settings. When the      |
+|      endpoint works, or the fallback is disabled, no      |
+|      LHWM function is ever called.                        |
+|                                                           |
+| Settings key "HardwareSync":                              |
+|   endpoint_url  (string)                                  |
+|   lhwm_fallback (bool)                                    |
+\*---------------------------------------------------------*/
+static const int   POLL_INTERVAL_MS = 1000;
+static const int   POLL_TIMEOUT_MS  = 2000;     /* background polling */
+static const int   INIT_TIMEOUT_MS  = 700;      /* startup runs on the UI thread, keep it short */
+static const int   STALE_SECONDS    = 30;       /* drop sensors the exporter stopped reporting */
+
 HardwareMeasure::HardwareMeasure()
-{    
+{
+    nlohmann::json settings = OpenRGBHardwareSyncPlugin::api->GetSettings("HardwareSync");
+    const nlohmann::json original = settings;
+
+    if(!settings.contains("endpoint_url") || !settings["endpoint_url"].is_string())
+    {
+        settings["endpoint_url"] = HWSYNC_DEFAULT_ENDPOINT;
+    }
+
+    if(!settings.contains("lhwm_fallback") || !settings["lhwm_fallback"].is_boolean())
+    {
+        settings["lhwm_fallback"] = true;
+    }
+
+    endpoint_url  = settings["endpoint_url"].get<std::string>();
+    lhwm_fallback = settings["lhwm_fallback"].get<bool>();
+
+    if(settings != original)
+    {
+        OpenRGBHardwareSyncPlugin::api->SetSettings("HardwareSync", settings);
+        OpenRGBHardwareSyncPlugin::api->SaveSettings();
+    }
+
+    if(InitEndpoint())
+    {
+        return;
+    }
+
+    InitFallback();
+}
+
+/*---------------------------------------------------------*\
+| Must run on the UI thread only: InitEndpoint blocks up to |
+| INIT_TIMEOUT_MS and HardwareList is not locked.           |
+\*---------------------------------------------------------*/
+bool HardwareMeasure::Retry()
+{
+    if(poll_thread.joinable() || !HardwareList.empty())
+    {
+        return IsAvailable();
+    }
+
+    HardwareList.clear();
+    IdentifierToIdx.clear();
+
+    if(!InitEndpoint())
+    {
+        InitFallback();
+    }
+
+    return IsAvailable();
+}
+
+void HardwareMeasure::InitFallback()
+{
+    /*-----------------------------------------------------*\
+    | Endpoint missing, unreadable or incompatible:         |
+    | degrade to the LHWM fallback if allowed, else leave   |
+    | the plugin without sensors (it shows the reason)      |
+    \*-----------------------------------------------------*/
+    const std::string endpoint_status = status;
+
+    if(lhwm_fallback && QFile(QCoreApplication::applicationDirPath() + "/lhwm-wrapper.dll").exists())
+    {
+        try
+        {
+            InitLHWM();
+            status = endpoint_status + " Using the LibreHardwareMonitor fallback.";
+        }
+        catch(const std::exception& e)
+        {
+            HardwareList.clear();
+            IdentifierToIdx.clear();
+            status = endpoint_status + " The LibreHardwareMonitor fallback failed: " + e.what();
+        }
+        catch(...)
+        {
+            HardwareList.clear();
+            IdentifierToIdx.clear();
+            status = endpoint_status + " The LibreHardwareMonitor fallback failed.";
+        }
+    }
+    else if(lhwm_fallback)
+    {
+        status = endpoint_status + " lhwm-wrapper.dll was not found for the fallback.";
+    }
+    else
+    {
+        status = endpoint_status + " The LibreHardwareMonitor fallback is disabled.";
+    }
+}
+
+void HardwareMeasure::CloseHttp()
+{
+    if(http_connect)
+    {
+        WinHttpCloseHandle((HINTERNET) http_connect);
+        http_connect = nullptr;
+    }
+
+    if(http_session)
+    {
+        WinHttpCloseHandle((HINTERNET) http_session);
+        http_session = nullptr;
+    }
+}
+
+/*---------------------------------------------------------*\
+| Open (or reuse) the WinHTTP session and connection. The   |
+| URL is parsed only when a session has to be created.      |
+\*---------------------------------------------------------*/
+bool HardwareMeasure::OpenHttp(int timeout_ms)
+{
+    if(!http_session)
+    {
+        int wlen = MultiByteToWideChar(CP_UTF8, 0, endpoint_url.c_str(), -1, nullptr, 0);
+        if(wlen <= 0)
+        {
+            return false;
+        }
+        std::wstring wurl(wlen, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, endpoint_url.c_str(), -1, &wurl[0], wlen);
+
+        URL_COMPONENTS uc = {};
+        uc.dwStructSize      = sizeof(uc);
+        uc.dwSchemeLength    = (DWORD)-1;
+        uc.dwHostNameLength  = (DWORD)-1;
+        uc.dwUrlPathLength   = (DWORD)-1;
+        uc.dwExtraInfoLength = (DWORD)-1;
+
+        if(!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc))
+        {
+            return false;
+        }
+
+        http_host.assign(uc.lpszHostName, uc.dwHostNameLength);
+        http_path.assign(uc.lpszUrlPath, uc.dwUrlPathLength);
+        http_path.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+        if(http_path.empty())
+        {
+            http_path = L"/";
+        }
+        http_port   = uc.nPort;
+        http_secure = (uc.nScheme == INTERNET_SCHEME_HTTPS);
+
+        http_session = WinHttpOpen(L"OpenRGBHardwareSyncPlugin", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if(!http_session)
+        {
+            return false;
+        }
+    }
+
+    WinHttpSetTimeouts((HINTERNET) http_session, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+
+    if(!http_connect)
+    {
+        http_connect = WinHttpConnect((HINTERNET) http_session, http_host.c_str(), http_port, 0);
+    }
+
+    return http_connect != nullptr;
+}
+
+bool HardwareMeasure::FetchEndpoint(std::string& body, int timeout_ms)
+{
+    if(!OpenHttp(timeout_ms))
+    {
+        return false;
+    }
+
+    bool ok = false;
+
+    HINTERNET request = WinHttpOpenRequest((HINTERNET) http_connect, L"GET", http_path.c_str(), nullptr,
+                                           WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                           http_secure ? WINHTTP_FLAG_SECURE : 0);
+    if(request)
+    {
+        if(WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+           && WinHttpReceiveResponse(request, nullptr))
+        {
+            DWORD code = 0, size = sizeof(code);
+            WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
+            if(code == 200)
+            {
+                body.clear();
+                DWORD avail = 0;
+                ok = true;
+                while(WinHttpQueryDataAvailable(request, &avail) && avail > 0)
+                {
+                    size_t old = body.size();
+                    body.resize(old + avail);
+                    DWORD read = 0;
+                    if(!WinHttpReadData(request, &body[old], avail, &read))
+                    {
+                        ok = false;
+                        break;
+                    }
+                    body.resize(old + read);
+                    if(body.size() > (32u << 20))   /* sanity limit */
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        WinHttpCloseHandle(request);
+    }
+
+    /*-----------------------------------------------------*\
+    | A failed request may mean a dead connection: drop it  |
+    | so the next call reconnects (the session is kept)     |
+    \*-----------------------------------------------------*/
+    if(!ok && http_connect)
+    {
+        WinHttpCloseHandle((HINTERNET) http_connect);
+        http_connect = nullptr;
+    }
+
+    return ok;
+}
+
+bool HardwareMeasure::RefreshSnapshot()
+{
+    std::string body;
+    if(!FetchEndpoint(body, POLL_TIMEOUT_MS))
+    {
+        return false;
+    }
+
+    std::vector<SensorSample> sensors;
+    std::string why;
+    if(!ParseSensors(body, sensors, why))
+    {
+        return false;
+    }
+
+    /*-----------------------------------------------------*\
+    | Merge: a sensor absent from one scrape keeps its last |
+    | value instead of reading 0. Only a successful scrape  |
+    | prunes, so an outage never wipes the values; a sensor |
+    | the exporter stopped reporting is dropped after       |
+    | STALE_SECONDS.                                        |
+    \*-----------------------------------------------------*/
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lock(snapshot_mutex);
+
+    for(const SensorSample& s : sensors)
+    {
+        Reading& r = snapshot[s.key];
+        r.value    = s.value;
+        r.seen     = now;
+    }
+
+    for(auto it = snapshot.begin(); it != snapshot.end(); )
+    {
+        if(now - it->second.seen > std::chrono::seconds(STALE_SECONDS))
+        {
+            it = snapshot.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    return true;
+}
+
+bool HardwareMeasure::InitEndpoint()
+{
+    try
+    {
+        std::string body;
+        if(!FetchEndpoint(body, INIT_TIMEOUT_MS))
+        {
+            status = "Endpoint " + endpoint_url + " is unreachable.";
+            return false;
+        }
+
+        std::vector<SensorSample> sensors;
+        std::string why;
+        if(!ParseSensors(body, sensors, why))
+        {
+            status = "Endpoint " + endpoint_url + " cannot be used: " + why + ".";
+            return false;
+        }
+
+        /*-------------------------------------------------*\
+        | Hardware list: group -> features                  |
+        \*-------------------------------------------------*/
+        std::map<std::string, std::vector<HardwareFeature>> by_group;
+
+        {
+            std::lock_guard<std::mutex> lock(snapshot_mutex);
+            snapshot.clear();
+
+            for(const SensorSample& s : sensors)
+            {
+                Reading& r = snapshot[s.key];
+                r.value    = s.value;
+                r.seen     = std::chrono::steady_clock::now();
+
+                HardwareFeature feature;
+                feature.Name       = s.name;
+                feature.Identifier = s.key;
+
+                const std::string key = s.key;
+                feature.GetMeasure = [this, key]()
+                {
+                    std::lock_guard<std::mutex> lock(snapshot_mutex);
+                    auto it = snapshot.find(key);
+                    return it == snapshot.end() ? std::numeric_limits<double>::quiet_NaN() : it->second.value;
+                };
+
+                by_group[s.group].push_back(feature);
+            }
+        }
+
+        HardwareList.clear();
+        IdentifierToIdx.clear();
+
+        int hardwareIdx = 0;
+        for(auto& [group, features] : by_group)
+        {
+            Hardware hw;
+            hw.TrackDeviceName = group;
+            hw.features        = features;
+            hw.DeviceIndex     = hardwareIdx;
+
+            for(size_t f = 0; f < hw.features.size(); f++)
+            {
+                IdentifierToIdx[hw.features[f].Identifier] = {hardwareIdx, (int)f};
+            }
+
+            HardwareList.push_back(hw);
+            hardwareIdx++;
+        }
+
+        status = "Using metrics endpoint " + endpoint_url;
+        poll_thread = std::thread(&HardwareMeasure::PollThread, this);
+        return true;
+    }
+    catch(const std::exception& e)
+    {
+        status = "Endpoint " + endpoint_url + " failed to initialize: " + e.what();
+    }
+    catch(...)
+    {
+        status = "Endpoint " + endpoint_url + " failed to initialize (unknown error).";
+    }
+
+    HardwareList.clear();
+    IdentifierToIdx.clear();
+    return false;
+}
+
+void HardwareMeasure::PollThread()
+{
+    std::unique_lock<std::mutex> lock(poll_mutex);
+    bool was_ok = true;
+
+    while(!poll_stop)
+    {
+        if(poll_cv.wait_for(lock, std::chrono::milliseconds(POLL_INTERVAL_MS), [this]{ return poll_stop.load(); }))
+        {
+            break;
+        }
+
+        lock.unlock();
+
+        bool ok = false;
+
+        try
+        {
+            ok = RefreshSnapshot();
+        }
+        catch(...)
+        {
+            ok = false;     /* never let an exception leave the thread */
+        }
+
+        /*-------------------------------------------------*\
+        | On failure the last values are kept; log changes  |
+        \*-------------------------------------------------*/
+        if(ok != was_ok)
+        {
+            if(ok)
+            {
+                LOG_INFO("[OpenRGBHardwareSyncPlugin] Metrics endpoint is back.");
+            }
+            else
+            {
+                LOG_WARNING("[OpenRGBHardwareSyncPlugin] Metrics endpoint unavailable or incompatible, keeping the last values.");
+            }
+            was_ok = ok;
+        }
+
+        lock.lock();
+    }
+}
+
+void HardwareMeasure::InitLHWM()
+{
     std::map<std::string, std::vector<std::tuple<std::string, std::string, std::string>>>
             hs_map = LHWM::GetHardwareSensorMap();
 
@@ -62,8 +509,7 @@ HardwareMeasure::HardwareMeasure()
 
             hw.features.push_back(feature);
 
-            IdentifierToHardwareDropdownIdx[feature.Identifier] = hardwareIdx;
-            IdentifierToFeatureDropdownIdx[feature.Identifier] = featureIdx;
+            IdentifierToIdx[feature.Identifier] = {hardwareIdx, featureIdx};
             featureIdx++;
         }
 
@@ -76,26 +522,17 @@ HardwareMeasure::HardwareMeasure()
 
 }
 
-double HardwareMeasure::GetRamUsagePercent()
-{
-    return 0.0f;
-}
-
-double HardwareMeasure::GetCPURate()
-{
-    return 0.0f;
-}
-
 int HardwareMeasure::GetHardwareIndex(std::string identifier)
 {
-    return IdentifierToHardwareDropdownIdx[identifier];
+    auto it = IdentifierToIdx.find(identifier);
+    return it == IdentifierToIdx.end() ? -1 : it->second.first;
 }
 
 int HardwareMeasure::GetHardwareFeatureIndex(std::string identifier)
 {
-    return IdentifierToFeatureDropdownIdx[identifier];
+    auto it = IdentifierToIdx.find(identifier);
+    return it == IdentifierToIdx.end() ? -1 : it->second.second;
 }
-
 #elif __linux__
 
 HardwareMeasure::HardwareMeasure()

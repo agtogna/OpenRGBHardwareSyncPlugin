@@ -56,8 +56,10 @@ private:
     /*-----------------------------------------------------*\
     | User interface widget                                 |
     \*-----------------------------------------------------*/
-    HardwareSyncMainPage* ui;
+    HardwareSyncMainPage* ui = nullptr;     /* null while the plugin has no sensor source */
+    nlohmann::json measures_passthrough;    /* saved measures kept as-is while there is no ui */
     bool can_load = true;
+    QWidget* container = nullptr;           /* holds the error label + Retry button until a source is found */
 
 public:
     /*-----------------------------------------------------*\
