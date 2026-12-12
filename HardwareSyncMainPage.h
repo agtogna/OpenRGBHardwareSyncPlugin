@@ -38,7 +38,10 @@ private:
     Ui::HardwareSyncMainPage *ui;
     std::vector<MeasureEntry*> measures;
     void AddMeasure(MeasureEntry*);
-    void CloseMeasure(MeasureEntry* measure_entry_tab);
+    void OpenLiveReadings();
+#ifdef _WIN32
+    void OpenSensorSettings();
+#endif
     bool HasStartedMeasures();
 };
 

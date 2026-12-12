@@ -5,6 +5,15 @@
 #include <QAction>
 #include <QMenu>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QVBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QCheckBox>
+#include <QTableWidget>
+#include <QHeaderView>
+#include <QTimer>
+#include "OpenRGBHardwareSyncPlugin.h"
 
 HardwareSyncMainPage::HardwareSyncMainPage(QWidget *parent) :
     QWidget(parent),
@@ -42,6 +51,16 @@ HardwareSyncMainPage::HardwareSyncMainPage(QWidget *parent) :
     connect(new_measure, &QAction::triggered, this, &HardwareSyncMainPage::AddTabSlot);
     main_menu->addAction(new_measure);
 
+    QAction* live_readings = new QAction("Live readings...", this);
+    connect(live_readings, &QAction::triggered, this, &HardwareSyncMainPage::OpenLiveReadings);
+    main_menu->addAction(live_readings);
+
+#ifdef _WIN32
+    QAction* sensor_settings = new QAction("Sensor source settings...", this);
+    connect(sensor_settings, &QAction::triggered, this, &HardwareSyncMainPage::OpenSensorSettings);
+    main_menu->addAction(sensor_settings);
+#endif
+
     for(QWidget *w : QApplication::topLevelWidgets())
     {
         if(QMainWindow* mainWin = qobject_cast<QMainWindow*>(w))
@@ -61,6 +80,145 @@ HardwareSyncMainPage::~HardwareSyncMainPage()
 {
     delete ui;
 }
+
+void HardwareSyncMainPage::OpenLiveReadings()
+{
+    /*-----------------------------------------------------*\
+    | Non-modal table of every available sensor and its     |
+    | current value, refreshed once per second              |
+    \*-----------------------------------------------------*/
+    HardwareMeasure* hm = OpenRGBHardwareSyncPlugin::hm;
+
+    if(!hm)
+    {
+        return;
+    }
+
+    QDialog* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle("Hardware Sync - live readings");
+    dialog->resize(700, 500);
+
+    QVBoxLayout* layout = new QVBoxLayout(dialog);
+
+    QLineEdit* filter = new QLineEdit();
+    filter->setPlaceholderText("Filter (hardware, sensor or id)");
+    layout->addWidget(filter);
+
+    QTableWidget* table = new QTableWidget(dialog);
+    table->setColumnCount(3);
+    table->setHorizontalHeaderLabels({"Hardware", "Sensor", "Value"});
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setStretchLastSection(true);
+    layout->addWidget(table);
+
+    /*-----------------------------------------------------*\
+    | Populate rows once, keep a copy of the sensor list    |
+    \*-----------------------------------------------------*/
+    std::vector<Hardware> devices = hm->GetAvailableDevices();
+
+    struct Row { size_t dev; size_t feat; };
+    std::vector<Row> rows;
+
+    for(size_t d = 0; d < devices.size(); d++)
+    {
+        for(size_t f = 0; f < devices[d].features.size(); f++)
+        {
+            rows.push_back({d, f});
+        }
+    }
+
+    table->setRowCount((int)rows.size());
+
+    for(size_t r = 0; r < rows.size(); r++)
+    {
+        const Hardware& hw        = devices[rows[r].dev];
+        const HardwareFeature& ft = hw.features[rows[r].feat];
+
+        table->setItem((int)r, 0, new QTableWidgetItem(QString::fromStdString(hw.TrackDeviceName)));
+        table->setItem((int)r, 1, new QTableWidgetItem(QString::fromStdString(ft.Name)));
+        table->setItem((int)r, 2, new QTableWidgetItem());
+        table->item((int)r, 1)->setToolTip(QString::fromStdString(ft.Identifier));
+    }
+
+    table->resizeColumnToContents(0);
+    table->setColumnWidth(1, 300);
+
+    auto refresh = [=]()
+    {
+        for(size_t r = 0; r < rows.size(); r++)
+        {
+            double v = hm->GetMeasure(devices[rows[r].dev], devices[rows[r].dev].features[rows[r].feat]);
+            table->item((int)r, 2)->setText(QString::number(v, 'f', 2));
+        }
+    };
+
+    refresh();
+
+    QTimer* timer = new QTimer(dialog);
+    connect(timer, &QTimer::timeout, dialog, refresh);
+    timer->start(1000);
+
+    connect(filter, &QLineEdit::textChanged, dialog, [=](const QString& text)
+    {
+        for(size_t r = 0; r < rows.size(); r++)
+        {
+            const Hardware& hw        = devices[rows[r].dev];
+            const HardwareFeature& ft = hw.features[rows[r].feat];
+
+            QString hay = QString::fromStdString(hw.TrackDeviceName + " " + ft.Name + " " + ft.Identifier);
+            table->setRowHidden((int)r, !hay.contains(text, Qt::CaseInsensitive));
+        }
+    });
+
+    dialog->show();
+}
+
+#ifdef _WIN32
+void HardwareSyncMainPage::OpenSensorSettings()
+{
+    nlohmann::json settings = OpenRGBHardwareSyncPlugin::api->GetSettings("HardwareSync");
+
+    std::string url = (settings.contains("endpoint_url") && settings["endpoint_url"].is_string())
+                      ? settings["endpoint_url"].get<std::string>() : std::string(HWSYNC_DEFAULT_ENDPOINT);
+    bool fallback   = (settings.contains("lhwm_fallback") && settings["lhwm_fallback"].is_boolean())
+                      ? settings["lhwm_fallback"].get<bool>() : true;
+
+    QDialog dialog(this);
+    dialog.setWindowTitle("Sensor source settings");
+
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+
+    layout->addWidget(new QLabel("Metrics endpoint URL (Prometheus text format):"));
+    QLineEdit* url_edit = new QLineEdit(QString::fromStdString(url));
+    layout->addWidget(url_edit);
+
+    QCheckBox* fallback_box = new QCheckBox("Use LibreHardwareMonitor (lhwm-wrapper.dll) if the endpoint is unreachable");
+    fallback_box->setChecked(fallback);
+    layout->addWidget(fallback_box);
+
+
+    layout->addWidget(new QLabel("When disabled, LibreHardwareMonitor is never loaded.\nRestart OpenRGB to apply changes."));
+
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    if(dialog.exec() == QDialog::Accepted)
+    {
+        QString new_url = url_edit->text().trimmed();
+
+        settings["endpoint_url"]  = new_url.isEmpty() ? std::string(HWSYNC_DEFAULT_ENDPOINT) : new_url.toStdString();
+        settings["lhwm_fallback"] = fallback_box->isChecked();
+
+        OpenRGBHardwareSyncPlugin::api->SetSettings("HardwareSync", settings);
+        OpenRGBHardwareSyncPlugin::api->SaveSettings();
+    }
+}
+#endif
 
 void HardwareSyncMainPage::AddTabSlot()
 {
@@ -160,17 +318,6 @@ void HardwareSyncMainPage::RefreshDevicesLists()
             measures[i]->Start();
         }
     }
-}
-
-void HardwareSyncMainPage::CloseMeasure(MeasureEntry* measure_entry_tab)
-{
-    int tab_idx = ui->tabs->indexOf(measure_entry_tab);
-
-    ui->tabs->removeTab(tab_idx);
-
-    measures.erase(std::find(measures.begin(), measures.end(), measure_entry_tab));
-
-    delete measure_entry_tab;
 }
 
 void HardwareSyncMainPage::AddMeasure(MeasureEntry* measure_entry_tab)
