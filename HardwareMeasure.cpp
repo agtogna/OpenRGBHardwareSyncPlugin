@@ -6,7 +6,9 @@
 #include <limits>
 
 #ifndef _WIN32
+#ifdef HWSYNC_LMSENSORS
 #include "error.h"
+#endif
 #else
 #define NOMINMAX
 #include <windows.h>
@@ -169,6 +171,7 @@ void HardwareMeasure::InitFallback()
     | degrade to the LHWM fallback if allowed, else leave   |
     | the plugin without sensors (it shows the reason)      |
     \*-----------------------------------------------------*/
+#ifdef HWSYNC_LHWM
     const std::string endpoint_status = status;
 
     if(lhwm_fallback && QFile(QCoreApplication::applicationDirPath() + "/lhwm-wrapper.dll").exists())
@@ -197,6 +200,7 @@ void HardwareMeasure::InitFallback()
     {
         status = endpoint_status + " The LibreHardwareMonitor fallback is disabled.";
     }
+#endif  /* without HWSYNC_LHWM the status already holds the endpoint's reason */
 }
 
 void HardwareMeasure::CloseHttp()
@@ -639,6 +643,7 @@ void HardwareMeasure::PollThread()
     }
 }
 
+#ifdef HWSYNC_LHWM
 void HardwareMeasure::InitLHWM()
 {
     std::map<std::string, std::vector<std::tuple<std::string, std::string, std::string>>>
@@ -666,10 +671,12 @@ void HardwareMeasure::InitLHWM()
         }
     }
 }
+#endif  /* HWSYNC_LHWM */
 #elif __linux__
 
 HardwareMeasure::HardwareMeasure()
 {
+#ifdef HWSYNC_LMSENSORS
     std::vector<chip_name> detected_chips;
 
     try
@@ -773,6 +780,7 @@ HardwareMeasure::HardwareMeasure()
             HardwareList.push_back(NewDev);
         }
     }
+#endif  /* HWSYNC_LMSENSORS */
 
     Hardware RamDev;
     RamDev.TrackDeviceName = "Ram usage";

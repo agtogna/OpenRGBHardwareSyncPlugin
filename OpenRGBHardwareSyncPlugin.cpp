@@ -138,10 +138,14 @@ QWidget* OpenRGBHardwareSyncPlugin::GetWidget()
     {
         QLabel* label = new QLabel(
             NotAvailableHtml() +
+#ifndef HWSYNC_LHWM
+            "<p>Start the metrics endpoint (see <i>endpoint_url</i> under <i>HardwareSync</i> in OpenRGB.json), then click Retry.</p>"
+#else
             "<p>Either start the metrics endpoint (see <i>endpoint_url</i> under <i>HardwareSync</i> in OpenRGB.json), or enable <i>lhwm_fallback</i> and make sure <i>lhwm-wrapper.dll</i> is available.</p>"
             "<p>The DLL is also bundled in the plugin repo under <b>dependencies/lhwm-cpp-wrapper/x64/Release/</b>; prefer that copy. "
             "Only download it from a source you trust, and verify its checksum.</p>"
             "<p>Place this DLL inside  <b>" + QCoreApplication::applicationDirPath().toHtmlEscaped() +  "</b> and restart OpenRGB, or click Retry.</p>"
+#endif
         );
 
         label->setTextFormat(Qt::RichText);

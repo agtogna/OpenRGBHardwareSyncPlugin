@@ -12,7 +12,9 @@
 #include <functional>
 
 #ifdef _WIN32
+#ifdef HWSYNC_LHWM
 #include <lhwm-cpp-wrapper.h>
+#endif
 #include <QString>
 #include <QFile>
 #include <QCoreApplication>
@@ -29,9 +31,11 @@
 #include <mutex>
 #include <chrono>
 #include <sys/sysinfo.h>
+#ifdef HWSYNC_LMSENSORS
 #include "sensors.h"
 
 using namespace sensors;
+#endif
 
 #include <glibtop.h>
 #include <glibtop/sysinfo.h>
@@ -118,7 +122,9 @@ private:
     bool FetchPollText(std::string& text, int timeout_ms);
     bool RefreshSnapshot();
     bool InitEndpoint();
+#ifdef HWSYNC_LHWM
     void InitLHWM();
+#endif
     void InitFallback();
     void PollThread();
 

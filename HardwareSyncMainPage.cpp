@@ -194,7 +194,9 @@ void HardwareSyncMainPage::OpenSensorSettings()
     nlohmann::json settings = HardwareMeasure::WithSettingsDefaults(OpenRGBHardwareSyncPlugin::api->GetSettings("HardwareSync"));
 
     std::string url = settings["endpoint_url"].get<std::string>();
+#ifdef HWSYNC_LHWM
     bool fallback   = settings["lhwm_fallback"].get<bool>();
+#endif
 
     QDialog dialog(this);
     dialog.setWindowTitle("Sensor source settings");
@@ -217,12 +219,16 @@ void HardwareSyncMainPage::OpenSensorSettings()
     QLineEdit* url_edit = new QLineEdit(QString::fromStdString(url));
     layout->addWidget(url_edit);
 
+#ifdef HWSYNC_LHWM
     QCheckBox* fallback_box = new QCheckBox("Use LibreHardwareMonitor (lhwm-wrapper.dll) if the endpoint is unreachable");
     fallback_box->setChecked(fallback);
     layout->addWidget(fallback_box);
 
 
     layout->addWidget(new QLabel("When disabled, LibreHardwareMonitor is never loaded.\nRestart OpenRGB to apply changes."));
+#else
+    layout->addWidget(new QLabel("Restart OpenRGB to apply changes."));
+#endif
 
     QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -234,7 +240,9 @@ void HardwareSyncMainPage::OpenSensorSettings()
         QString new_url = url_edit->text().trimmed();
 
         settings["endpoint_url"]  = new_url.isEmpty() ? std::string(HWSYNC_DEFAULT_ENDPOINT) : new_url.toStdString();
+#ifdef HWSYNC_LHWM
         settings["lhwm_fallback"] = fallback_box->isChecked();
+#endif
 
         OpenRGBHardwareSyncPlugin::api->SetSettings("HardwareSync", settings);
         OpenRGBHardwareSyncPlugin::api->SaveSettings();

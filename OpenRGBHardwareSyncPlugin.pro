@@ -196,9 +196,6 @@ win32:contains(QMAKE_TARGET.arch, x86) {
         -lole32                                                                                 \
 }
 
-# /EHa so catch(...) also catches the structured exceptions a failing C++/CLI lhwm wrapper raises
-win32:QMAKE_CXXFLAGS_EXCEPTIONS_ON = -EHa
-
 win32:DEFINES +=                                                                              \
     _MBCS                                                                                       \
     WIN32                                                                                       \
@@ -206,17 +203,21 @@ win32:DEFINES +=                                                                
     _WINSOCK_DEPRECATED_NO_WARNINGS                                                             \
     WIN32_LEAN_AND_MEAN                                                                         \
 
-win32:{
+# LibreHardwareMonitor fallback (Windows): off by default, build with "CONFIG+=with_lhwm" to enable it
+win32:with_lhwm {
+    DEFINES += HWSYNC_LHWM
+    # /EHa so catch(...) also catches the structured exceptions a failing C++/CLI lhwm wrapper raises
+    QMAKE_CXXFLAGS_EXCEPTIONS_ON = -EHa
     INCLUDEPATH += dependencies/lhwm-cpp-wrapper
     DEPENDPATH += dependencies/lhwm-cpp-wrapper
     HEADERS += dependencies/lhwm-cpp-wrapper/lhwm-cpp-wrapper.h
 }
 
-win32:CONFIG(debug, debug|release):contains(QMAKE_TARGET.arch, x86_64) {
+win32:with_lhwm:CONFIG(debug, debug|release):contains(QMAKE_TARGET.arch, x86_64) {
     LIBS += -L$$PWD/dependencies/lhwm-cpp-wrapper/x64/Debug -llhwm-cpp-wrapper
 }
 
-win32:CONFIG(release, debug|release):contains(QMAKE_TARGET.arch, x86_64) {
+win32:with_lhwm:CONFIG(release, debug|release):contains(QMAKE_TARGET.arch, x86_64) {
     LIBS += -L$$PWD/dependencies/lhwm-cpp-wrapper/x64/Release -llhwm-cpp-wrapper
 }
 
@@ -224,19 +225,24 @@ win32:CONFIG(release, debug|release):contains(QMAKE_TARGET.arch, x86_64) {
 # Linux-specific Configuration                                                                  #
 #-----------------------------------------------------------------------------------------------#
 unix:!macx {
-    # lm sensors
-    INCLUDEPATH +=                                                                              \
-        dependencies/libsensors-cpp                                                             \
+    # lm sensors: on by default, build with "CONFIG+=no_lmsensors" to leave it out
+    !no_lmsensors {
+        DEFINES += HWSYNC_LMSENSORS
 
-    HEADERS +=                                                                                  \
-        dependencies/libsensors-cpp/sensors.h                                                   \
-        dependencies/libsensors-cpp/error.h                                                     \
+        INCLUDEPATH +=                                                                          \
+            dependencies/libsensors-cpp                                                         \
 
-    SOURCES +=                                                                                  \
-        dependencies/libsensors-cpp/sensors.cpp                                                 \
-        dependencies/libsensors-cpp/error.cpp                                                   \
+        HEADERS +=                                                                              \
+            dependencies/libsensors-cpp/sensors.h                                               \
+            dependencies/libsensors-cpp/error.h                                                 \
 
-    LIBS += -lsensors
+        SOURCES +=                                                                              \
+            dependencies/libsensors-cpp/sensors.cpp                                             \
+            dependencies/libsensors-cpp/error.cpp                                               \
+
+        LIBS += -lsensors
+    }
+
     QMAKE_CXXFLAGS += -std=c++17 -Wno-psabi
 
     CONFIG += link_pkgconfig
