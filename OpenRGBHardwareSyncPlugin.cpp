@@ -103,31 +103,41 @@ void OpenRGBHardwareSyncPlugin::Load(OpenRGBPluginAPIInterface* api_interface_pt
 #endif
 }
 
+HardwareSyncMainPage* OpenRGBHardwareSyncPlugin::CreatePage()
+{
+    api->WaitForDetection();
+
+    ui = new HardwareSyncMainPage(nullptr);
+
+    /*-----------------------------------------------------*\
+    | A profile may have loaded before the ui existed: apply |
+    | its measures now, then stop holding them aside         |
+    \*-----------------------------------------------------*/
+    if(!measures_passthrough.is_null())
+    {
+        ui->LoadMeasures(measures_passthrough);
+        measures_passthrough = nlohmann::json();
+    }
+
+    return ui;
+}
+
+QString OpenRGBHardwareSyncPlugin::NotAvailableHtml() const
+{
+    return "<h1>Cannot load the plugin.</h1>"
+           "<p>" + QString::fromStdString(hm ? hm->GetStatus() : std::string()).toHtmlEscaped() + "</p>";
+}
+
 QWidget* OpenRGBHardwareSyncPlugin::GetWidget()
 {
     if(can_load)
     {
-        api->WaitForDetection();
-
-        ui = new HardwareSyncMainPage(nullptr);
-
-        /*-----------------------------------------------------*\
-        | A profile may have loaded before the ui existed: apply |
-        | its measures now, then stop holding them aside         |
-        \*-----------------------------------------------------*/
-        if(!measures_passthrough.is_null())
-        {
-            ui->LoadMeasures(measures_passthrough);
-            measures_passthrough = nlohmann::json();
-        }
-
-        return ui;
+        return CreatePage();
     }
     else
     {
         QLabel* label = new QLabel(
-            "<h1>Cannot load the plugin.</h1>"
-            "<p>" + QString::fromStdString(hm ? hm->GetStatus() : std::string()).toHtmlEscaped() + "</p>"
+            NotAvailableHtml() +
             "<p>Either start the metrics endpoint (see <i>endpoint_url</i> under <i>HardwareSync</i> in OpenRGB.json), or enable <i>lhwm_fallback</i> and make sure <i>lhwm-wrapper.dll</i> is available.</p>"
             "<p>The DLL is also bundled in the plugin repo under <b>dependencies/lhwm-cpp-wrapper/x64/Release/</b>; prefer that copy. "
             "Only download it from a source you trust, and verify its checksum.</p>"
@@ -154,29 +164,18 @@ QWidget* OpenRGBHardwareSyncPlugin::GetWidget()
             {
                 can_load = true;
 
-                api->WaitForDetection();
-
-                ui = new HardwareSyncMainPage(nullptr);
-
-                if(!measures_passthrough.is_null())
-                {
-                    ui->LoadMeasures(measures_passthrough);
-                    measures_passthrough = nlohmann::json();
-                }
+                HardwareSyncMainPage* page = CreatePage();
 
                 layout->removeWidget(label);
                 layout->removeWidget(retry);
                 label->deleteLater();
                 retry->deleteLater();
 
-                layout->addWidget(ui);
+                layout->addWidget(page);
             }
             else if(hm)
             {
-                label->setText(
-                    "<h1>Cannot load the plugin.</h1>"
-                    "<p>" + QString::fromStdString(hm->GetStatus()).toHtmlEscaped() + "</p>"
-                );
+                label->setText(NotAvailableHtml());
             }
         });
 #endif

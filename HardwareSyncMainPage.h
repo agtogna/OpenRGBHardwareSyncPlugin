@@ -26,7 +26,6 @@ public:
     void StopAll();
 
 public slots:
-    void InitDevicesList();
     void RefreshDevicesLists();
 
 private slots:

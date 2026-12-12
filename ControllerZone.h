@@ -44,11 +44,6 @@ public:
     bool is_segment;
     int segment_idx;
 
-    zone_type type()
-    {
-        return is_segment ? controller->GetZoneSegmentType(zone_idx, segment_idx) : controller->GetZoneType(zone_idx);
-    }
-
     unsigned int start_idx()
     {
         return is_segment ? controller->GetZoneSegmentStartIndex(zone_idx, segment_idx) : controller->GetZoneStartIndex(zone_idx);
@@ -59,36 +54,29 @@ public:
         return is_segment ? controller->GetZoneSegmentLEDsCount(zone_idx, segment_idx) : controller->GetZoneLEDsCount(zone_idx);
     }
 
-    unsigned int matrix_map_width()
-    {
-        return controller->GetZoneMatrixMapWidth(zone_idx);
-    }
-
-    unsigned int matrix_map_height()
-    {
-        return controller->GetZoneMatrixMapHeight(zone_idx);
-    }
-
-    const unsigned int* map()
-    {
-        return controller->GetZoneMatrixMapData(zone_idx);
-    }
-
-    bool operator==(ControllerZone const & rhs) const
-    {
-        if (is_segment)
-        {
-            return this->controller == rhs.controller && this->zone_idx == rhs.zone_idx && this->segment_idx == rhs.segment_idx;
-        }
-        else
-        {
-            return this->controller == rhs.controller && this->zone_idx == rhs.zone_idx;
-        }
-    }
-
     std::string display_name()
     {
         return controller->GetName() + ": " +  controller->GetZoneName(zone_idx) + (is_segment ? (" - " + controller->GetZoneSegmentName(zone_idx, segment_idx)) : "");
+    }
+
+    /* does a saved zone (see to_json) describe this zone? */
+    bool matches(const json& saved) const
+    {
+        const std::string saved_location = saved.value("location", std::string(""));
+        const bool ignore_location = (saved_location.find("HID: ") == 0);
+
+        for(const char* key: {"name", "serial", "description", "version", "vendor"})
+        {
+            if(identity.value(key, std::string("")) != saved.value(key, std::string("")))
+            {
+                return false;
+            }
+        }
+
+        return (ignore_location || identity.value("location", std::string("")) == saved_location)
+            && (int) zone_idx == saved.value("zone_idx", 0)
+            && is_segment     == saved.value("is_segment", false)
+            && segment_idx    == saved.value("segment_idx", -1);
     }
 
     json to_json()

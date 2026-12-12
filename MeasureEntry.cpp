@@ -175,33 +175,9 @@ void MeasureEntry::LoadDevices(json zones)
 
         try
         {
-            std::string location    = j.value("location", std::string(""));
-            std::string name        = j.value("name", std::string(""));
-            std::string serial      = j.value("serial", std::string(""));
-            std::string description = j.value("description", std::string(""));
-            std::string version     = j.value("version", std::string(""));
-            std::string vendor      = j.value("vendor", std::string(""));
-            int zone_idx            = j.value("zone_idx", 0);
-            bool is_segment         = j.value("is_segment", false);
-            int segment_idx         = j.value("segment_idx", -1);
-            bool ignore_location    = (location.find("HID: ") == 0);
-
             for(ControllerZone* controller_zone: controller_zones)
             {
-                if(
-                        controller_zone->controller->GetName()          == name &&
-                        (
-                            ignore_location ||
-                            controller_zone->controller->GetLocation()  == location
-                            ) &&
-                        controller_zone->controller->GetSerial()        == serial &&
-                        controller_zone->controller->GetDescription()   == description &&
-                        controller_zone->controller->GetVersion()       == version &&
-                        controller_zone->controller->GetVendor()        == vendor &&
-                        controller_zone->zone_idx                       == zone_idx &&
-                        controller_zone->is_segment                     == is_segment &&
-                        controller_zone->segment_idx                    == segment_idx
-                        )
+                if(controller_zone->matches(j))
                 {
                     controller_zone->enabled = true;
                     controller_zone->is_percentage_fill = j.value("is_percentage_fill", false);
@@ -249,13 +225,11 @@ void MeasureEntry::Start()
     {
         if(controller_zone->enabled)
         {
-            for(unsigned int i = 0 ; i < controller_zone->controller->GetModeCount(); i++)
+            int direct = ControllerZoneManager::DirectModeIndex(controller_zone->controller);
+
+            if(direct >= 0)
             {
-                if(controller_zone->controller->GetModeName(i) == "Direct")
-                {
-                    controller_zone->controller->SetActiveMode(i);
-                    break;
-                }
+                controller_zone->controller->SetActiveMode(direct);
             }
         }
     }
@@ -398,6 +372,7 @@ void MeasureEntry::UpdateLEDsThread()
     static const RGBColor NOT_WRITTEN = 0xFFFFFFFF;
     std::map<ControllerZone*, std::vector<RGBColor>> last_written;
     auto last_refresh = std::chrono::steady_clock::now();
+    QColor last_preview;    /* invalid: the first frame is always shown */
 
     while(running)
     {
@@ -429,7 +404,12 @@ void MeasureEntry::UpdateLEDsThread()
 
         QColor color = std::get<1>(data);
 
-        emit Color(color);
+        /* the preview restyles a label: only when the color changed */
+        if(color != last_preview)
+        {
+            last_preview = color;
+            emit Color(color);
+        }
 
         std::set<RGBControllerInterface*> controllers;
 
@@ -451,6 +431,7 @@ void MeasureEntry::UpdateLEDsThread()
             unsigned int startIdx = controller_zone->start_idx();
             unsigned int ledsCount = controller_zone->leds_count();
             unsigned int zoneLedCount =  controller_zone->controller->GetZoneLEDsCount(controller_zone->zone_idx);
+            const unsigned int base   = controller_zone->is_segment ? startIdx : 0;
 
             std::vector<RGBColor>& cache = last_written[controller_zone];
             if(cache.size() != zoneLedCount)
@@ -499,23 +480,7 @@ void MeasureEntry::UpdateLEDsThread()
                         rgb = ToRGBColor((int)(b*dimm*color.red()), (int)(b*dimm*color.green()), (int)(b*dimm*color.blue()));
                     }
 
-                    if(controller_zone->is_segment)
-                    {
-                        if(startIdx + led_id >= zoneLedCount)
-                        {
-                            break;
-                        }
-                        write_led(startIdx + led_id, rgb);
-                    }
-                    else
-                    {
-                        write_led(led_id, rgb);
-                    }
-                }
-
-                if(zone_changed)
-                {
-                    controllers.insert(controller_zone->controller);
+                    write_led(base + led_id, rgb);
                 }
             }
             /*---------------------------------------------------------*\
@@ -528,11 +493,7 @@ void MeasureEntry::UpdateLEDsThread()
                 {
                     for(unsigned int led_id = 0; led_id < ledsCount; ++led_id)
                     {
-                        if(startIdx + led_id >= zoneLedCount)
-                        {
-                            break;
-                        }
-                        write_led(startIdx + led_id, rgb);
+                        write_led(base + led_id, rgb);
                     }
                 }
                 else if(force || std::any_of(cache.begin(), cache.end(), [rgb](RGBColor c){ return c != rgb; }))
@@ -541,11 +502,11 @@ void MeasureEntry::UpdateLEDsThread()
                     std::fill(cache.begin(), cache.end(), rgb);
                     zone_changed = true;
                 }
+            }
 
-                if(zone_changed)
-                {
-                    controllers.insert(controller_zone->controller);
-                }
+            if(zone_changed)
+            {
+                controllers.insert(controller_zone->controller);
             }
         }
 

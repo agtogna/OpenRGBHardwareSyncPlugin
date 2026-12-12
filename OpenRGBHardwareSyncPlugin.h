@@ -61,6 +61,9 @@ private:
     bool can_load = true;
     QWidget* container = nullptr;           /* holds the error label + Retry button until a source is found */
 
+    HardwareSyncMainPage* CreatePage();     /* builds the ui and applies any measures held aside */
+    QString               NotAvailableHtml() const;
+
 public:
     /*-----------------------------------------------------*\
     | Plugin Global Variables                               |

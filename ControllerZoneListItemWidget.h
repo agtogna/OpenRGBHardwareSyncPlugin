@@ -15,12 +15,8 @@ class ControllerZoneListItemWidget : public QWidget
 public:
     explicit ControllerZoneListItemWidget(QWidget *parent = nullptr, ControllerZone* controller_zone = nullptr);
     ~ControllerZoneListItemWidget();
-    bool isPercentageFill();
     void setPercentageFill(bool);
-    bool isReverse();
     void setReverse(bool);
-
-    bool isEnabled();
     void setEnabled(bool);
     void setBrightness(int);
     void showBrightnessSlider(bool);

@@ -30,29 +30,14 @@ ControllerZoneListItemWidget::~ControllerZoneListItemWidget()
     delete ui;
 }
 
-bool ControllerZoneListItemWidget::isPercentageFill()
-{
-    return ui->percentage_fill->isChecked();
-}
-
 void ControllerZoneListItemWidget::setPercentageFill(bool percentage_fill)
 {
     ui->percentage_fill->setChecked(percentage_fill);
 }
 
-bool ControllerZoneListItemWidget::isEnabled()
-{
-    return ui->enabled->isChecked();
-}
-
 void ControllerZoneListItemWidget::setEnabled(bool state)
 {
     ui->enabled->setChecked(state);
-}
-
-bool ControllerZoneListItemWidget::isReverse()
-{
-    return ui->reverse->isChecked();
 }
 
 void ControllerZoneListItemWidget::setReverse(bool state)

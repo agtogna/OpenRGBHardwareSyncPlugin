@@ -6,8 +6,8 @@
 class ControllerZoneManager
 {
 public:
-    ControllerZoneManager();
     static std::vector<ControllerZone*> GetControllerZones();
+    static int DirectModeIndex(RGBControllerInterface*);
     static bool SupportsDirectMode(RGBControllerInterface*);
 
 };

@@ -2,11 +2,6 @@
 #include "ControllerZoneManager.h"
 #include "ControllerZone.h"
 
-ControllerZoneManager::ControllerZoneManager()
-{
-
-}
-
 std::vector<ControllerZone*> ControllerZoneManager::GetControllerZones()
 {
     std::vector<ControllerZone*> controller_zones;
@@ -27,15 +22,20 @@ std::vector<ControllerZone*> ControllerZoneManager::GetControllerZones()
     return controller_zones;
 }
 
-bool ControllerZoneManager::SupportsDirectMode(RGBControllerInterface* controller)
+int ControllerZoneManager::DirectModeIndex(RGBControllerInterface* controller)
 {
     for(unsigned int i = 0; i < controller->GetModeCount(); i++)
     {
         if(controller->GetModeName(i) == "Direct")
         {
-            return true;
+            return (int) i;
         }
     }
 
-    return false;
+    return -1;
+}
+
+bool ControllerZoneManager::SupportsDirectMode(RGBControllerInterface* controller)
+{
+    return DirectModeIndex(controller) >= 0;
 }

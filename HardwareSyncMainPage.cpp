@@ -292,14 +292,6 @@ std::vector<MeasureEntry*> HardwareSyncMainPage::GetMeasures()
     return measures;
 }
 
-void HardwareSyncMainPage::InitDevicesList()
-{
-    for(MeasureEntry* measure: measures)
-    {
-        measure->InitDevicesList();
-    }
-}
-
 void HardwareSyncMainPage::RefreshDevicesLists()
 {
     /*-----------------------------------------------------*\
@@ -323,8 +315,7 @@ void HardwareSyncMainPage::RefreshDevicesLists()
     
     for(MeasureEntry* measure: measures)
     {
-        measure->Clear();
-        measure->InitDevicesList();
+        measure->InitDevicesList();     /* clears the previous zones itself */
     }
     
     /*-----------------------------------------------------*\
@@ -413,12 +404,8 @@ void HardwareSyncMainPage::on_start_stop_all_clicked()
 {
     if(HasStartedMeasures())
     {
-        for(MeasureEntry* measure: measures)
-        {
-            measure->Stop();
-        }
+        StopAll();
     }
-
     else
     {
         for(MeasureEntry* measure: measures)
@@ -426,7 +413,6 @@ void HardwareSyncMainPage::on_start_stop_all_clicked()
             measure->Start();
         }
     }
-
 }
 
 bool HardwareSyncMainPage::HasStartedMeasures()
@@ -442,8 +428,5 @@ bool HardwareSyncMainPage::HasStartedMeasures()
 
 void HardwareSyncMainPage::OnStopMeasures()
 {
-    for(MeasureEntry* measure: measures)
-    {
-        measure->Stop();
-    }
+    StopAll();
 }
