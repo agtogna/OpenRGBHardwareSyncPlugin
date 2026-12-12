@@ -25,8 +25,16 @@ public:
         reverse(reverse),
         is_segment(is_segment),
         segment_idx(segment_idx)
-    {};
+    {
+        identity["name"]        = controller->GetName();
+        identity["location"]    = controller->GetLocation();
+        identity["serial"]      = controller->GetSerial();
+        identity["description"] = controller->GetDescription();
+        identity["version"]     = controller->GetVersion();
+        identity["vendor"]      = controller->GetVendor();
+    };
 
+    json identity;
     RGBControllerInterface* controller;
     unsigned int zone_idx;
     bool enabled;
@@ -78,19 +86,6 @@ public:
         }
     }
 
-    bool operator<(ControllerZone const & rhs) const
-    {
-        if (is_segment)
-        {
-            return this->controller != rhs.controller || this->zone_idx != rhs.zone_idx || this->segment_idx != rhs.segment_idx;
-        }
-        else
-        {
-            // whatever
-            return this->controller != rhs.controller || this->zone_idx != rhs.zone_idx;
-        }
-    }
-
     std::string display_name()
     {
         return controller->GetName() + ": " +  controller->GetZoneName(zone_idx) + (is_segment ? (" - " + controller->GetZoneSegmentName(zone_idx, segment_idx)) : "");
@@ -98,19 +93,13 @@ public:
 
     json to_json()
     {
-        json j;
+        json j = identity;
         j["zone_idx"]           = zone_idx;
-        j["name"]               = controller->GetName();
         j["is_percentage_fill"] = is_percentage_fill;
         j["brightness"]         = brightness;
         j["reverse"]            = reverse;
         j["is_segment"]         = is_segment;
         j["segment_idx"]        = segment_idx;
-        j["location"]           = controller->GetLocation();
-        j["serial"]             = controller->GetSerial();
-        j["description"]        = controller->GetDescription();
-        j["version"]            = controller->GetVersion();
-        j["vendor"]             = controller->GetVendor();
         return j;
     }
 };

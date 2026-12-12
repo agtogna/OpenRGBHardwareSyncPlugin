@@ -204,10 +204,14 @@ void HardwareSyncMainPage::AddMeasure(MeasureEntry* measure_entry_tab)
 
         ui->tabs->removeTab(tab_idx);
 
-        measures.erase(std::find(measures.begin(), measures.end(), measure_entry_tab));
+        auto it = std::find(measures.begin(), measures.end(), measure_entry_tab);
+        if(it != measures.end())
+        {
+            measures.erase(it);
+        }
 
         delete measure_entry_tab;
-        delete tab_header;
+        tab_header->deleteLater();
     });
 
     connect(tab_header, &TabHeader::StartStopRequest, [=](){

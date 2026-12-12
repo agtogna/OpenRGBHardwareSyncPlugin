@@ -3,6 +3,7 @@
 
 #include <QWidget>
 #include <QImage>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include "ColorStop.h"
 #include "ui_MeasureColor.h"
@@ -35,6 +36,7 @@ private slots:
 private:
     Ui::MeasureColor *ui;
     QImage image;
+    std::mutex state_mutex;
     std::vector<ColorStop*> color_stops;
     void AddColorStop(ColorStop* color);
     void ClearColorStops();

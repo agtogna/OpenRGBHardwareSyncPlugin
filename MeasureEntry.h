@@ -1,6 +1,7 @@
 #ifndef MEASUREENTRY_H
 #define MEASUREENTRY_H
 
+#include <atomic>
 #include <thread>
 #include <QTimer>
 #include <QWidget>
@@ -57,23 +58,22 @@ signals:
 private:
     Ui::MeasureEntry *ui;
     std::vector<Hardware> devices;
-    unsigned int hardware_id;
-    unsigned int hardware_feature_id;
+    unsigned int hardware_id = 0;
+    unsigned int hardware_feature_id = 0;
     float last_idx = 0;
 
     std::string name = "Untitled";
 
-    bool running = false;
+    std::atomic<bool> running{false};
 
     std::map<ControllerZone*, ControllerZoneListItemWidget*> controller_zones_widgets;
     std::vector<ControllerZone*> controller_zones;
 
-    std::thread* measure_thread;
+    std::thread* measure_thread = nullptr;
     int refresh_interval = 100;
     int fps = 60;
 
-    std::thread* leds_thread;
-    int leds_refresh_interval = 20;
+    std::thread* leds_thread = nullptr;
 
     double measure = 0.0;
 

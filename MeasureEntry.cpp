@@ -1,12 +1,5 @@
 #include <set>
 #include <thread>
-#include <QCheckBox>
-#include <QDialog>
-#include <QDialogButtonBox>
-#include <QFormLayout>
-#include <QListView>
-#include <QStringList>
-#include <QStringListModel>
 #include "ControllerZoneManager.h"
 #include "MeasureEntry.h"
 #include "OpenRGBHardwareSyncPlugin.h"
@@ -51,6 +44,7 @@ MeasureEntry::~MeasureEntry()
     | Stop measures in destructor                               |
     \*---------------------------------------------------------*/
     Stop();
+    Clear();
     delete ui;
 }
 
@@ -59,6 +53,11 @@ void MeasureEntry::InitDevicesList()
     /*---------------------------------------------------------*\
     | Populate the device list                                  |
     \*---------------------------------------------------------*/
+    if(!controller_zones.empty())
+    {
+        Clear();
+    }
+
     controller_zones = ControllerZoneManager::GetControllerZones();
 
     for(ControllerZone* controller_zone: controller_zones)
@@ -75,7 +74,6 @@ void MeasureEntry::Clear()
     | Clear all widgets and memory                              |
     \*---------------------------------------------------------*/
     controller_zones_widgets.clear();
-    controller_zones.clear();
 
     QLayoutItem *child;
 
@@ -83,6 +81,13 @@ void MeasureEntry::Clear()
     {
         delete child->widget();
     }
+
+    for(ControllerZone* controller_zone: controller_zones)
+    {
+        delete controller_zone;
+    }
+
+    controller_zones.clear();
 }
 
 json MeasureEntry::SaveDevices()
@@ -481,7 +486,7 @@ json MeasureEntry::ToJson()
     j["hardware"]           = ui->hardware->currentIndex();
     j["hardware_feature"]   = ui->hardware_feature->currentIndex();
     j["measure_color"]      = ui->measure_color->ToJson();
-    j["running"]            = running;
+    j["running"]            = running.load();
     j["fps"]                = fps;
     j["name"]               = name;
     j["brightness"]         = brightness;

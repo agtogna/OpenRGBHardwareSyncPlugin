@@ -177,10 +177,22 @@ void OpenRGBHardwareSyncPlugin::ProfileManagerUpdated(unsigned int /*update_reas
 
 void OpenRGBHardwareSyncPlugin::ResourceManagerUpdated(unsigned int update_reason)
 {
+    if(!ui)
+    {
+        return;
+    }
+
     switch(update_reason)
     {
         case RESOURCEMANAGER_UPDATE_REASON_DEVICE_LIST_UPDATED:
-            QMetaObject::invokeMethod(ui, "RefreshDevicesLists", Qt::BlockingQueuedConnection);
+            if(QThread::currentThread() == this->thread())
+            {
+                ui->RefreshDevicesLists();
+            }
+            else
+            {
+                QMetaObject::invokeMethod(ui, "RefreshDevicesLists", Qt::BlockingQueuedConnection);
+            }
             break;
     }
 }

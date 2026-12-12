@@ -210,29 +210,35 @@ void MeasureColor::SetPresetSelectorToCustom()
 
 void MeasureColor::Update()
 {
-    image = QImage(100, 1, QImage::Format_RGB32);
+    QImage new_image(100, 1, QImage::Format_RGB32);
 
     QGradientStops stops;
 
-    max_value = 0;
-    min_value = 1000000;
+    float new_max = 0;
+    float new_min = 1000000;
 
     for(ColorStop* color_stop: color_stops)
     {
         double value = color_stop->GetValue();
-        max_value = value > max_value ? value : max_value;
-        min_value = value < min_value ? value : min_value;
+        new_max = value > new_max ? value : new_max;
+        new_min = value < new_min ? value : new_min;
     }
 
-    if(max_value == 0 || max_value == min_value)
+    if(new_max == 0 || new_max == new_min)
     {
+        new_image.fill(Qt::black);
+
+        std::lock_guard<std::mutex> lock(state_mutex);
+        image = new_image;
+        max_value = new_max;
+        min_value = new_min;
         return;
     }
 
     for(ColorStop* color_stop: color_stops)
     {
         QGradientStop stop;
-        stop.first = std::max<float>(0, std::min<float>(1, ((color_stop->GetValue() - min_value) / (max_value - min_value))));
+        stop.first = std::max<float>(0, std::min<float>(1, ((color_stop->GetValue() - new_min) / (new_max - new_min))));
         stop.second = color_stop->GetColor();
         stops << stop;
     }
@@ -251,25 +257,39 @@ void MeasureColor::Update()
 
     QRectF rect(0, 0, 100, 1);
 
-    QPainter painter(&image);
-    painter.fillRect(rect, brush);
+    {
+        QPainter painter(&new_image);
+        painter.fillRect(rect, brush);
+    }
 
-    ui->preview->setPixmap(QPixmap::fromImage(image));
+    {
+        std::lock_guard<std::mutex> lock(state_mutex);
+        image = new_image;
+        max_value = new_max;
+        min_value = new_min;
+    }
+
+    ui->preview->setPixmap(QPixmap::fromImage(new_image));
 }
 
 std::tuple<float, QColor> MeasureColor::GetColor(double val, float last_idx, int fps)
 {
+    std::lock_guard<std::mutex> lock(state_mutex);
+
+    float lo = min_value;
+    float hi = max_value;
+
     if(std::isnan(val) || std::isinf(val))
     {
-        val = min_value;
+        val = lo;
     }
 
-    if(max_value == 0 || max_value == min_value)
+    if(hi == 0 || hi == lo)
     {
         return std::tuple<float, QColor>(0, Qt::black);
     }
 
-    float idx = std::max<float>(0, std::min<float>(99, 100 * ((val - min_value) / (max_value - min_value))));
+    float idx = std::max<float>(0, std::min<float>(99, 100 * ((val - lo) / (hi - lo))));
 
     float delta = 1./fps;
 
