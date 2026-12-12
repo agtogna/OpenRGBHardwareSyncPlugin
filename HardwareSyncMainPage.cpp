@@ -96,7 +96,14 @@ void HardwareSyncMainPage::LoadMeasures(json measure_list)
 {
     for(json measure : measure_list)
     {
-        AddMeasure(MeasureEntry::FromJson(this, measure));
+        try
+        {
+            AddMeasure(MeasureEntry::FromJson(this, measure));
+        }
+        catch(const std::exception&)
+        {
+            continue;
+        }
     }
 }
 

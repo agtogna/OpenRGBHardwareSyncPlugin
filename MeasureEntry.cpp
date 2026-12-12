@@ -115,64 +115,65 @@ void MeasureEntry::LoadDevices(json zones)
     | Match the saved devices against the current controller    |
     | zones and restore their state                             |
     \*---------------------------------------------------------*/
-    for(json j : zones)
+    for(const json& j : zones)
     {
-        for(ControllerZone* controller_zone: controller_zones)
+        if(!j.is_object())
         {
-            std::string location = j["location"].get<std::string>();
-            bool ignore_location = (location.find("HID: ") == 0);
+            continue;
+        }
 
-            if(
-                    controller_zone->controller->GetName()          == j["name"] &&
-                    (
-                        ignore_location ||
-                        controller_zone->controller->GetLocation()  == j["location"]
-                        ) &&
-                    controller_zone->controller->GetSerial()        == j["serial"] &&
-                    controller_zone->controller->GetDescription()   == j["description"] &&
-                    controller_zone->controller->GetVersion()       == j["version"] &&
-                    controller_zone->controller->GetVendor()        == j["vendor"] &&
-                    controller_zone->zone_idx                       == j["zone_idx"] &&
-                    controller_zone->is_segment                     == j["is_segment"] &&
-                    controller_zone->segment_idx                    == j["segment_idx"]
-                    )
+        try
+        {
+            std::string location    = j.value("location", std::string(""));
+            std::string name        = j.value("name", std::string(""));
+            std::string serial      = j.value("serial", std::string(""));
+            std::string description = j.value("description", std::string(""));
+            std::string version     = j.value("version", std::string(""));
+            std::string vendor      = j.value("vendor", std::string(""));
+            int zone_idx            = j.value("zone_idx", 0);
+            bool is_segment         = j.value("is_segment", false);
+            int segment_idx         = j.value("segment_idx", -1);
+            bool ignore_location    = (location.find("HID: ") == 0);
+
+            for(ControllerZone* controller_zone: controller_zones)
             {
-                controller_zone->enabled = true;
+                if(
+                        controller_zone->controller->GetName()          == name &&
+                        (
+                            ignore_location ||
+                            controller_zone->controller->GetLocation()  == location
+                            ) &&
+                        controller_zone->controller->GetSerial()        == serial &&
+                        controller_zone->controller->GetDescription()   == description &&
+                        controller_zone->controller->GetVersion()       == version &&
+                        controller_zone->controller->GetVendor()        == vendor &&
+                        controller_zone->zone_idx                       == zone_idx &&
+                        controller_zone->is_segment                     == is_segment &&
+                        controller_zone->segment_idx                    == segment_idx
+                        )
+                {
+                    controller_zone->enabled = true;
+                    controller_zone->is_percentage_fill = j.value("is_percentage_fill", false);
+                    controller_zone->brightness         = j.value("brightness", 100);
+                    controller_zone->reverse            = j.value("reverse", false);
 
-                if(j.contains("is_percentage_fill"))
-                {
-                    controller_zone->is_percentage_fill = j["is_percentage_fill"];
-                }
-                else
-                {
-                    controller_zone->is_percentage_fill = false;
-                }
+                    auto it = controller_zones_widgets.find(controller_zone);
 
-                if(j.contains("brightness"))
-                {
-                    controller_zone->brightness = j["brightness"];
-                }
-                else
-                {
-                    controller_zone->brightness = 100;
-                }
+                    if(it != controller_zones_widgets.end() && it->second != nullptr)
+                    {
+                        it->second->setPercentageFill(controller_zone->is_percentage_fill);
+                        it->second->setEnabled(controller_zone->enabled);
+                        it->second->setBrightness(controller_zone->brightness);
+                        it->second->setReverse(controller_zone->reverse);
+                    }
 
-                if(j.contains("reverse"))
-                {
-                    controller_zone->reverse = j["reverse"];
+                    break;
                 }
-                else
-                {
-                    controller_zone->reverse = false;
-                }
-
-                controller_zones_widgets[controller_zone]->setPercentageFill(controller_zone->is_percentage_fill);
-                controller_zones_widgets[controller_zone]->setEnabled(controller_zone->enabled);
-                controller_zones_widgets[controller_zone]->setBrightness(controller_zone->brightness);
-                controller_zones_widgets[controller_zone]->setReverse(controller_zone->reverse);
-
-                break;
             }
+        }
+        catch(const std::exception&)
+        {
+            continue;
         }
     }
 }
@@ -269,6 +270,14 @@ void MeasureEntry::on_hardware_currentIndexChanged(int value)
     \*---------------------------------------------------------*/
     hardware_id = value;
     ui->hardware_feature->clear();
+
+    /*---------------------------------------------------------*\
+    | No hardware (empty list or no selection): nothing to list |
+    \*---------------------------------------------------------*/
+    if(value < 0 || (size_t) value >= devices.size())
+    {
+        return;
+    }
 
     for(HardwareFeature& feature: devices[hardware_id].features)
     {
@@ -502,13 +511,30 @@ MeasureEntry* MeasureEntry::FromJson(QWidget *parent, json settings)
 {
     MeasureEntry* measure = new MeasureEntry(parent);
 
+    try
+    {
     if(settings.contains("refresh_interval"))   measure->ui->refresh_interval->setValue(settings["refresh_interval"]);
 
 #ifdef _WIN32
     if (settings.contains("hardware_identifier"))
     {
-        measure->ui->hardware->setCurrentIndex(OpenRGBHardwareSyncPlugin::hm->HardwareMeasure::GetHardwareIndex(settings["hardware_identifier"]));
-        measure->ui->hardware_feature->setCurrentIndex(OpenRGBHardwareSyncPlugin::hm->HardwareMeasure::GetHardwareFeatureIndex(settings["hardware_identifier"]));
+        /*-----------------------------------------------------*\
+        | A saved sensor the current source does not offer is   |
+        | left unselected instead of silently picking another   |
+        \*-----------------------------------------------------*/
+        int hw_idx = OpenRGBHardwareSyncPlugin::hm->HardwareMeasure::GetHardwareIndex(settings["hardware_identifier"]);
+        int ft_idx = OpenRGBHardwareSyncPlugin::hm->HardwareMeasure::GetHardwareFeatureIndex(settings["hardware_identifier"]);
+
+        if(hw_idx >= 0 && ft_idx >= 0)
+        {
+            measure->ui->hardware->setCurrentIndex(hw_idx);
+            measure->ui->hardware_feature->setCurrentIndex(ft_idx);
+        }
+        else
+        {
+            /* the combo defaults to item 0, so clear it explicitly */
+            measure->ui->hardware->setCurrentIndex(-1);
+        }
     }
     else
     {
@@ -541,6 +567,10 @@ MeasureEntry* MeasureEntry::FromJson(QWidget *parent, json settings)
         {
             measure->Start();
         }
+    }
+    }
+    catch(const std::exception&)
+    {
     }
 
     return measure;
