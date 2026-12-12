@@ -11,3 +11,4 @@ build
 Ship
 www/*
 libOpenRGBHardwareSyncPlugin.so*
+OpenRGBHardwareSyncPlugin.json
