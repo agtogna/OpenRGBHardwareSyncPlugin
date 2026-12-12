@@ -126,7 +126,8 @@ HEADERS +=                                                                      
     ControllerZoneManager.h                                                                     \
     HardwareSyncMainPage.h                                                                      \
     MeasureColor.h                                                                              \
-    MeasureEntry.h                                                                              \
+    MetricsParser.h                                                                             \
+    MeasureEntry.h                                                                            \
     OpenRGBHardwareSyncPlugin.h                                                                 \
     HardwareMeasure.h                                                                           \
     ColorPicker.h                                                                               \
