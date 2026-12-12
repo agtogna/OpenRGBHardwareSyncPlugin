@@ -16,6 +16,8 @@
 #include <QCoreApplication>
 #elif __linux__
 
+#include <mutex>
+#include <chrono>
 #include <sys/sysinfo.h>
 #include "sensors.h"
 
@@ -68,6 +70,17 @@ private:
     #elif __linux__
     int read_meminfo(int*, int*);
     struct sysinfo info;
+
+    unsigned long cpu_last_total = 0;
+    unsigned long cpu_last_used  = 0;
+
+    /* cached nvidia-smi query, one process per refresh */
+    double GetNvidiaField(const std::string& gpu_index, int field);
+    std::mutex                              nvidia_mutex;
+    std::chrono::steady_clock::time_point   nvidia_stamp;
+    bool                                    nvidia_valid = false;
+    std::string                             nvidia_cached_index;
+    double                                  nvidia_values[5] = {0, 0, 0, 0, 0};
 
     // Deteect GPU and add it to the list if present
     void AddNvidiaGPUMeasurements();

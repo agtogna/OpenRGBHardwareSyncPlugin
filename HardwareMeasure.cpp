@@ -272,6 +272,11 @@ int HardwareMeasure::read_meminfo(int *MemTotal, int *MemAvailable)
     {
         p1 = strchr(buffer, ':');
 
+        if (p1 == NULL)
+        {
+            continue;
+        }
+
         if (! strncmp(buffer,"MemTotal", p1 - buffer))
         {
             char mem_total[256];
@@ -296,31 +301,86 @@ int HardwareMeasure::read_meminfo(int *MemTotal, int *MemAvailable)
     return 0;
 }
 
-static float last_total = 0, last_used = 0;
-
 double HardwareMeasure::GetCPURate()
 {
     glibtop_cpu cpu;
 
-    unsigned long int used = 0, dt = 0;
+    unsigned long used = 0, total = 0, dt = 0;
 
     double cpu_rate = 0;
 
     glibtop_get_cpu(&cpu);
 
-    used = cpu.user + cpu.nice + cpu.sys;
+    used  = (unsigned long)(cpu.user + cpu.nice + cpu.sys);
+    total = (unsigned long)cpu.total;
 
-    dt = cpu.total - last_total;
+    dt = total - cpu_last_total;
 
-    if (dt)
-        cpu_rate = 100.0 * (used - last_used) / dt;
+    if (dt != 0)
+        cpu_rate = 100.0 * (double)(used - cpu_last_used) / (double)dt;
     else
         cpu_rate = 0;
 
-    last_used = used;
-    last_total = cpu.total;
+    cpu_last_used  = used;
+    cpu_last_total = total;
 
     return cpu_rate;
+}
+
+double HardwareMeasure::GetNvidiaField(const std::string& gpu_index, int field)
+{
+    std::lock_guard<std::mutex> lock(nvidia_mutex);
+
+    const auto now = std::chrono::steady_clock::now();
+
+    if(!nvidia_valid || nvidia_cached_index != gpu_index || now - nvidia_stamp > std::chrono::seconds(1))
+    {
+        nvidia_stamp        = now;
+        nvidia_valid        = true;
+        nvidia_cached_index = gpu_index;
+        for(double& v : nvidia_values)
+        {
+            v = 0.0;
+        }
+
+        std::string result;
+        std::string cmd = "nvidia-smi --query-gpu=temperature.gpu,utilization.gpu,utilization.memory,memory.used,memory.free --format=csv,noheader,nounits -i " + gpu_index;
+
+        FILE *pipe = popen(cmd.c_str(), "r");
+        if (pipe)
+        {
+            char line[128];
+            while (fgets(line, sizeof(line), pipe) != NULL)
+            {
+                result += line;
+            }
+            pclose(pipe);
+        }
+
+        size_t pos = 0;
+        for(int i = 0; i < 5 && pos <= result.size(); i++)
+        {
+            size_t comma = result.find(',', pos);
+            std::string tok = result.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+
+            try
+            {
+                nvidia_values[i] = std::stod(tok);
+            }
+            catch(...)
+            {
+                nvidia_values[i] = 0.0;
+            }
+
+            if(comma == std::string::npos)
+            {
+                break;
+            }
+            pos = comma + 1;
+        }
+    }
+
+    return nvidia_values[field];
 }
 
 void HardwareMeasure::AddNvidiaGPUMeasurements()
@@ -378,42 +438,16 @@ void HardwareMeasure::AddNvidiaGPUMeasurements()
     // create list of features and query tags
     std::vector<std::string> features = {"temperature.gpu", "utilization.gpu", "utilization.memory", "memory.used", "memory.free"};
     
-    for (auto feature : features)
+    for (size_t fi = 0; fi < features.size(); fi++)
     {
+        const std::string& feature = features[fi];
         HardwareFeature gpu_feature;
         gpu_feature.Name = feature;
 
-        gpu_feature.GetMeasure = [gpu_index, feature]()
+        const int field = (int)fi;
+        gpu_feature.GetMeasure = [this, gpu_index, field]()
         {
-            char line[128];
-            std::string result;
-            std::string cmd = "nvidia-smi --query-gpu=" + feature + " --format=csv,noheader,nounits -i " + gpu_index;
-
-            FILE *pipe = popen(cmd.c_str(), "r");
-            if (!pipe)
-                return 0.0;
-
-            while (!feof(pipe))
-            {
-                if (fgets(line, 128, pipe) != NULL)
-                {
-                    result += line;
-                }
-            }
-
-            pclose(pipe);
-
-            if (result.empty())
-            {
-                // printf("GPU temperature not found\n");
-                return 0.0;
-            }
-            else
-            {
-                // printf("GPU temperature found: %s\n", result.c_str());
-            }
-
-            return std::stod(result);
+            return GetNvidiaField(gpu_index, field);
         };
 
         GPU.features.push_back(gpu_feature);
