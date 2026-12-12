@@ -108,6 +108,8 @@ inline bool ParseFrame(const std::string& body, CompactFrame& out, std::string& 
 /*---------------------------------------------------------*\
 | Join a layout and a values frame into lean Prometheus text|
 | ("key value" lines). Fails if they do not belong together.|
+| The caller checks LayoutId(layout.lines) == layout.id once|
+| when it stores a layout, not on every join.               |
 \*---------------------------------------------------------*/
 inline bool JoinFrames(const CompactFrame& layout, const CompactFrame& values, std::string& text, std::string& why)
 {
@@ -116,13 +118,14 @@ inline bool JoinFrames(const CompactFrame& layout, const CompactFrame& values, s
         why = "layout changed";
         return false;
     }
-    if(layout.lines.size() != values.lines.size() || LayoutId(layout.lines) != layout.id)
+    if(layout.lines.size() != values.lines.size())
     {
         why = "layout does not match the values";
         return false;
     }
 
     text.clear();
+    text.reserve(layout.lines.size() * 80);
     for(size_t i = 0; i < layout.lines.size(); i++)
     {
         text += layout.lines[i];

@@ -364,7 +364,8 @@ bool HardwareMeasure::FetchPollText(std::string& text, int timeout_ms)
             {
                 std::string lraw;
                 CompactFrame fresh;
-                if(!FetchPath(http_layout_path, lraw, timeout_ms, code) || !ParseFrame(lraw, fresh, why))
+                if(!FetchPath(http_layout_path, lraw, timeout_ms, code) || !ParseFrame(lraw, fresh, why)
+                   || LayoutId(fresh.lines) != fresh.id)
                 {
                     return false;
                 }
