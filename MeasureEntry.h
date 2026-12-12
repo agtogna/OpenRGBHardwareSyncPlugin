@@ -5,7 +5,6 @@
 #include <thread>
 #include <mutex>
 #include <set>
-#include <QTimer>
 #include <QWidget>
 #include "ControllerZone.h"
 #include "ControllerZoneListItemWidget.h"
@@ -87,6 +86,7 @@ private:
 
     void Tick();
     void UpdateLEDsThread();
+    template<class F> void ForEachZoneWidget(F apply);
 
     int brightness = 100;
 };

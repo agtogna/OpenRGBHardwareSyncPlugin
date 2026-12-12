@@ -151,8 +151,19 @@ void HardwareSyncMainPage::OpenLiveReadings()
     {
         for(size_t r = 0; r < rows.size(); r++)
         {
-            double v = hm->GetMeasure(devices[rows[r].dev], devices[rows[r].dev].features[rows[r].feat]);
-            table->item((int)r, 2)->setText(std::isfinite(v) ? QString::number(v, 'f', 2) : QString("n/a"));
+            if(table->isRowHidden((int)r))
+            {
+                continue;
+            }
+
+            double v = hm->GetMeasure(devices[rows[r].dev].features[rows[r].feat]);
+            const QString text = QString::fromStdString(FormatMeasure(v, 2));
+            QTableWidgetItem* item = table->item((int)r, 2);
+
+            if(item->text() != text)
+            {
+                item->setText(text);
+            }
         }
     };
 
@@ -180,12 +191,10 @@ void HardwareSyncMainPage::OpenLiveReadings()
 #ifdef _WIN32
 void HardwareSyncMainPage::OpenSensorSettings()
 {
-    nlohmann::json settings = OpenRGBHardwareSyncPlugin::api->GetSettings("HardwareSync");
+    nlohmann::json settings = HardwareMeasure::WithSettingsDefaults(OpenRGBHardwareSyncPlugin::api->GetSettings("HardwareSync"));
 
-    std::string url = (settings.contains("endpoint_url") && settings["endpoint_url"].is_string())
-                      ? settings["endpoint_url"].get<std::string>() : std::string(HWSYNC_DEFAULT_ENDPOINT);
-    bool fallback   = (settings.contains("lhwm_fallback") && settings["lhwm_fallback"].is_boolean())
-                      ? settings["lhwm_fallback"].get<bool>() : true;
+    std::string url = settings["endpoint_url"].get<std::string>();
+    bool fallback   = settings["lhwm_fallback"].get<bool>();
 
     QDialog dialog(this);
     dialog.setWindowTitle("Sensor source settings");
@@ -194,9 +203,10 @@ void HardwareSyncMainPage::OpenSensorSettings()
 
     HardwareMeasure* hm = OpenRGBHardwareSyncPlugin::hm;
     QString current_text = "Current source: " + (hm ? QString::fromStdString(hm->GetStatus()) : QString("none"));
-    if(hm && !hm->GetPollInfo().empty())
+    const std::string poll_info = hm ? hm->GetPollInfo() : std::string();
+    if(!poll_info.empty())
     {
-        current_text += "\n" + QString::fromStdString(hm->GetPollInfo());
+        current_text += "\n" + QString::fromStdString(poll_info);
     }
     QLabel* current = new QLabel(current_text);
     current->setWordWrap(true);

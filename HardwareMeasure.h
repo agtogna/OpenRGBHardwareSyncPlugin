@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cmath>
+#include <cstdio>
 #include <vector>
 #include <string>
 #include "RGBControllerInterface.h"
@@ -20,6 +22,7 @@
 #include <thread>
 #include <unordered_map>
 #include <chrono>
+#include <nlohmann/json.hpp>
 #include "CompactFrame.h"
 #elif __linux__
 
@@ -35,6 +38,14 @@ using namespace sensors;
 #endif
 
 
+/*---------------------------------------------------------*\
+| A sensor.                                                 |
+|   Identifier  stable across restarts and device reorders; |
+|               saved in profiles to find the sensor again. |
+|   GetMeasure  the current value, or NaN when there is no  |
+|               data (sensor gone, read failed, endpoint    |
+|               stale). 0 is a real reading, never an error.|
+\*---------------------------------------------------------*/
 struct HardwareFeature
 {
     std::string Name;
@@ -42,11 +53,23 @@ struct HardwareFeature
     std::function<double()> GetMeasure = nullptr;
 };
 
+/* A measure for display: "n/a" when there is no data */
+inline std::string FormatMeasure(double value, int decimals = 1)
+{
+    if(!std::isfinite(value))
+    {
+        return "n/a";
+    }
+
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "%.*f", decimals, value);
+    return buf;
+}
+
 struct Hardware
 {
     std::string TrackDeviceName;
     std::vector<HardwareFeature> features;
-    int DeviceIndex;
 };
 
 #ifdef _WIN32
@@ -61,14 +84,17 @@ public:
     ~HardwareMeasure();
 
     std::vector<Hardware> GetAvailableDevices();
-    double GetMeasure(const Hardware&, const HardwareFeature&);
+    double GetMeasure(const HardwareFeature&);
+
+    /* position of the sensor with this stable identifier; false when this source does not offer it */
+    bool FindFeature(const std::string& identifier, int& hardware, int& feature) const;
 
     bool IsAvailable() const { return !HardwareList.empty(); }
     std::string GetStatus() const { return status; }
 
 #ifdef _WIN32
-    int GetHardwareIndex(std::string identifier);
-    int GetHardwareFeatureIndex(std::string identifier);
+    /* "HardwareSync" settings with missing or mistyped endpoint_url / lhwm_fallback replaced by their defaults */
+    static nlohmann::json WithSettingsDefaults(nlohmann::json settings);
 
     /* Re-run endpoint discovery after a failed start. UI thread only. */
     bool Retry();
@@ -127,8 +153,6 @@ private:
     std::atomic<bool>                       poll_compact{false};
     std::atomic<int>                        poll_last_ms{-1};   /* duration of the last successful poll request, -1 = none yet */
     std::atomic<long long>                  poll_last_ok_ms{-1};/* steady_clock ms of the last successful scrape */
-
-    std::map<std::string, std::pair<int,int>> IdentifierToIdx;     /* identifier -> (hardware, feature) */
 
     #elif __linux__
     double GetRamUsagePercent();

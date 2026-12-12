@@ -285,14 +285,19 @@ std::tuple<float, QColor> MeasureColor::GetColor(double val, float last_idx, int
     float lo = min_value;
     float hi = max_value;
 
-    if(std::isnan(val) || std::isinf(val))
-    {
-        val = lo;
-    }
-
     if(hi == 0 || hi == lo)
     {
         return std::tuple<float, QColor>(0, Qt::black);
+    }
+
+    /*-----------------------------------------------------*\
+    | No data (NaN/inf): hold the last color instead of     |
+    | passing it off as the minimum reading                 |
+    \*-----------------------------------------------------*/
+    if(!std::isfinite(val))
+    {
+        const int held = std::max(0, std::min(image.width() - 1, (int) last_idx));
+        return std::tuple<float, QColor>(last_idx, image.pixelColor(held, 0));
     }
 
     float idx = std::max<float>(0, std::min<float>(99, 100 * ((val - lo) / (hi - lo))));

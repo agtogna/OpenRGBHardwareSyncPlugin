@@ -342,66 +342,41 @@ void MeasureEntry::on_hardware_feature_currentIndexChanged(int value)
     hardware_feature_id = value;
 }
 
+/*---------------------------------------------------------*\
+| Apply a global toggle state to every zone row             |
+\*---------------------------------------------------------*/
+template<class F>
+void MeasureEntry::ForEachZoneWidget(F apply)
+{
+    for (auto custom_widget : ui->devices_list->findChildren<ControllerZoneListItemWidget *>())
+    {
+        apply(custom_widget);
+    }
+}
+
 void MeasureEntry::on_percentage_fill_all_toggled(bool state)
 {
-    /*---------------------------------------------------------*\
-    | Update % checkboxes with the global state                 |
-    \*---------------------------------------------------------*/
-    auto children = ui->devices_list->findChildren<ControllerZoneListItemWidget *>();
-
-    for (auto custom_widget : children)
-    {
-        custom_widget->setPercentageFill(state);
-    }
+    ForEachZoneWidget([state](ControllerZoneListItemWidget* w){ w->setPercentageFill(state); });
 }
 
 void MeasureEntry::on_enable_all_toggled(bool state)
 {
-    /*---------------------------------------------------------*\
-    | Update enabled checkboxes with the global state           |
-    \*---------------------------------------------------------*/
-    auto children = ui->devices_list->findChildren<ControllerZoneListItemWidget *>();
-
-    for (auto custom_widget : children)
-    {
-        custom_widget->setEnabled(state);
-    }
+    ForEachZoneWidget([state](ControllerZoneListItemWidget* w){ w->setEnabled(state); });
 }
 
 void MeasureEntry::on_toggle_brightness_toggled(bool state)
 {
-    /*---------------------------------------------------------*\
-    | Update brightness slider visibility                       |
-    \*---------------------------------------------------------*/
-    auto children = ui->devices_list->findChildren<ControllerZoneListItemWidget *>();
-
-    for (auto custom_widget : children)
-    {
-        custom_widget->showBrightnessSlider(state);
-    }
+    ForEachZoneWidget([state](ControllerZoneListItemWidget* w){ w->showBrightnessSlider(state); });
 }
 
 void MeasureEntry::on_reverse_all_toggled(bool state)
 {
-    /*---------------------------------------------------------*\
-    | Update reverse checkboxes with the global state           |
-    \*---------------------------------------------------------*/
-    auto children = ui->devices_list->findChildren<ControllerZoneListItemWidget *>();
-
-    for (auto custom_widget : children)
-    {
-        custom_widget->setReverse(state);
-    }
+    ForEachZoneWidget([state](ControllerZoneListItemWidget* w){ w->setReverse(state); });
 }
 
 void MeasureEntry::OnMeasure(double measure)
 {
-    if(std::isnan(measure) || std::isinf(measure))
-    {
-        ui->measure->setText("0.0");
-        return;
-    }
-    ui->measure->setText(QString::asprintf("%.1f", measure));
+    ui->measure->setText(QString::fromStdString(FormatMeasure(measure)));
 }
 
 void MeasureEntry::OnColor(QColor color)
@@ -591,15 +566,25 @@ void MeasureEntry::Tick()
     /*---------------------------------------------------------*\
     | Measure thread                                            |
     \*---------------------------------------------------------*/
+    bool have_shown = false;
+    double shown    = 0.0;
+
     while(running)
     {
         if(hardware_id < devices.size() && hardware_feature_id < devices[hardware_id].features.size())
         {
             measure = OpenRGBHardwareSyncPlugin::hm->GetMeasure(
-                        devices[hardware_id],
                         devices[hardware_id].features[hardware_feature_id]);
 
-            emit Measure(measure);
+            /* the label only needs a signal when the value changed (NaN equals NaN here) */
+            const bool same = have_shown && (measure == shown || (std::isnan(measure) && std::isnan(shown)));
+
+            if(!same)
+            {
+                have_shown = true;
+                shown      = measure;
+                emit Measure(measure);
+            }
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(refresh_interval));
@@ -620,9 +605,13 @@ json MeasureEntry::ToJson()
     j["name"]               = name;
     j["brightness"]         = brightness;
 
-#ifdef _WIN32
-    j["hardware_identifier"] = ui->hardware_feature->currentData().toString().toStdString();
-#endif
+    /* an empty identifier would hide the saved indices from FromJson */
+    const std::string identifier = ui->hardware_feature->currentData().toString().toStdString();
+
+    if(!identifier.empty())
+    {
+        j["hardware_identifier"] = identifier;
+    }
 
     return j;
 }
@@ -635,17 +624,25 @@ MeasureEntry* MeasureEntry::FromJson(QWidget *parent, json settings)
     {
     if(settings.contains("refresh_interval"))   measure->ui->refresh_interval->setValue(settings["refresh_interval"]);
 
-#ifdef _WIN32
-    if (settings.contains("hardware_identifier"))
+    /*-----------------------------------------------------*\
+    | Profiles saved before identifiers existed (Linux) only |
+    | have combo indices: they keep using those             |
+    \*-----------------------------------------------------*/
+    bool by_identifier = false;
+
+    if (settings.contains("hardware_identifier") && settings["hardware_identifier"].is_string()
+        && !settings["hardware_identifier"].get<std::string>().empty())
     {
+        by_identifier = true;
+
         /*-----------------------------------------------------*\
         | A saved sensor the current source does not offer is   |
         | left unselected instead of silently picking another   |
         \*-----------------------------------------------------*/
-        int hw_idx = OpenRGBHardwareSyncPlugin::hm->HardwareMeasure::GetHardwareIndex(settings["hardware_identifier"]);
-        int ft_idx = OpenRGBHardwareSyncPlugin::hm->HardwareMeasure::GetHardwareFeatureIndex(settings["hardware_identifier"]);
+        int hw_idx = -1;
+        int ft_idx = -1;
 
-        if(hw_idx >= 0 && ft_idx >= 0)
+        if(OpenRGBHardwareSyncPlugin::hm->FindFeature(settings["hardware_identifier"], hw_idx, ft_idx))
         {
             measure->ui->hardware->setCurrentIndex(hw_idx);
             measure->ui->hardware_feature->setCurrentIndex(ft_idx);
@@ -656,19 +653,13 @@ MeasureEntry* MeasureEntry::FromJson(QWidget *parent, json settings)
             measure->ui->hardware->setCurrentIndex(-1);
         }
     }
-    else
+
+    if(!by_identifier)
     {
-        if(settings.contains("hardware"))
-            measure->ui->hardware->setCurrentIndex(settings["hardware"]);
+        if(settings.contains("hardware"))           measure->ui->hardware->setCurrentIndex(settings["hardware"]);
 
-        if(settings.contains("hardware_feature"))
-            measure->ui->hardware_feature->setCurrentIndex(settings["hardware_feature"]);
+        if(settings.contains("hardware_feature"))   measure->ui->hardware_feature->setCurrentIndex(settings["hardware_feature"]);
     }
-#else
-    if(settings.contains("hardware"))           measure->ui->hardware->setCurrentIndex(settings["hardware"]);
-
-    if(settings.contains("hardware_feature"))   measure->ui->hardware_feature->setCurrentIndex(settings["hardware_feature"]);
-#endif
 
     if(settings.contains("measure_color"))      measure->ui->measure_color->LoadJson(settings["measure_color"]);
 

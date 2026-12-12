@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <iostream>
-#include <algorithm>
+#include <limits>
 
 #ifndef _WIN32
 #include "error.h"
@@ -46,7 +46,7 @@ std::vector<Hardware> HardwareMeasure::GetAvailableDevices()
     return HardwareList;
 }
 
-double HardwareMeasure::GetMeasure(const Hardware& /*Dev*/, const HardwareFeature& FTR)
+double HardwareMeasure::GetMeasure(const HardwareFeature& FTR)
 {
     if (FTR.GetMeasure != nullptr)
     {
@@ -57,11 +57,33 @@ double HardwareMeasure::GetMeasure(const Hardware& /*Dev*/, const HardwareFeatur
         catch(const std::exception& e)
         {
             std::cerr << e.what() << '\n';
-            return 0.0;
         }
     }
 
-    return 0.0f;
+    return std::numeric_limits<double>::quiet_NaN();    /* no data */
+}
+
+bool HardwareMeasure::FindFeature(const std::string& identifier, int& hardware, int& feature) const
+{
+    if(identifier.empty())
+    {
+        return false;
+    }
+
+    for(size_t h = 0; h < HardwareList.size(); h++)
+    {
+        for(size_t f = 0; f < HardwareList[h].features.size(); f++)
+        {
+            if(HardwareList[h].features[f].Identifier == identifier)
+            {
+                hardware = (int) h;
+                feature  = (int) f;
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 #ifdef _WIN32
@@ -84,11 +106,8 @@ static const int   READ_STALE_SECONDS = 5;      /* a reading older than this is 
 static const int   INIT_TIMEOUT_MS  = 700;      /* startup runs on the UI thread, keep it short */
 static const int   STALE_SECONDS    = 30;       /* drop sensors the exporter stopped reporting */
 
-HardwareMeasure::HardwareMeasure()
+nlohmann::json HardwareMeasure::WithSettingsDefaults(nlohmann::json settings)
 {
-    nlohmann::json settings = OpenRGBHardwareSyncPlugin::api->GetSettings("HardwareSync");
-    const nlohmann::json original = settings;
-
     if(!settings.contains("endpoint_url") || !settings["endpoint_url"].is_string())
     {
         settings["endpoint_url"] = HWSYNC_DEFAULT_ENDPOINT;
@@ -98,6 +117,14 @@ HardwareMeasure::HardwareMeasure()
     {
         settings["lhwm_fallback"] = true;
     }
+
+    return settings;
+}
+
+HardwareMeasure::HardwareMeasure()
+{
+    const nlohmann::json original = OpenRGBHardwareSyncPlugin::api->GetSettings("HardwareSync");
+    const nlohmann::json settings = WithSettingsDefaults(original);
 
     endpoint_url  = settings["endpoint_url"].get<std::string>();
     lhwm_fallback = settings["lhwm_fallback"].get<bool>();
@@ -127,9 +154,6 @@ bool HardwareMeasure::Retry()
         return IsAvailable();
     }
 
-    HardwareList.clear();
-    IdentifierToIdx.clear();
-
     if(!InitEndpoint())
     {
         InitFallback();
@@ -157,13 +181,11 @@ void HardwareMeasure::InitFallback()
         catch(const std::exception& e)
         {
             HardwareList.clear();
-            IdentifierToIdx.clear();
             status = endpoint_status + " The LibreHardwareMonitor fallback failed: " + e.what();
         }
         catch(...)
         {
             HardwareList.clear();
-            IdentifierToIdx.clear();
             status = endpoint_status + " The LibreHardwareMonitor fallback failed.";
         }
     }
@@ -538,23 +560,13 @@ bool HardwareMeasure::InitEndpoint()
         }
 
         HardwareList.clear();
-        IdentifierToIdx.clear();
 
-        int hardwareIdx = 0;
         for(auto& [group, features] : by_group)
         {
             Hardware hw;
             hw.TrackDeviceName = group;
             hw.features        = features;
-            hw.DeviceIndex     = hardwareIdx;
-
-            for(size_t f = 0; f < hw.features.size(); f++)
-            {
-                IdentifierToIdx[hw.features[f].Identifier] = {hardwareIdx, (int)f};
-            }
-
             HardwareList.push_back(hw);
-            hardwareIdx++;
         }
 
         status = "Using metrics endpoint " + endpoint_url;
@@ -579,7 +591,6 @@ bool HardwareMeasure::InitEndpoint()
     }
 
     HardwareList.clear();
-    IdentifierToIdx.clear();
     return false;
 }
 
@@ -633,13 +644,10 @@ void HardwareMeasure::InitLHWM()
     std::map<std::string, std::vector<std::tuple<std::string, std::string, std::string>>>
             hs_map = LHWM::GetHardwareSensorMap();
 
-    int hardwareIdx = 0;
     for (auto const& [key, val] : hs_map)
     {
         Hardware hw;
         hw.TrackDeviceName = key;
-
-        int featureIdx = 0;
 
         for(auto const& tup : val)
         {
@@ -650,30 +658,13 @@ void HardwareMeasure::InitLHWM()
             feature.GetMeasure = [identifier](){return LHWM::GetSensorValue(identifier);};
 
             hw.features.push_back(feature);
-
-            IdentifierToIdx[feature.Identifier] = {hardwareIdx, featureIdx};
-            featureIdx++;
         }
 
         if (hw.features.size() > 0)
         {
             HardwareList.push_back(hw);
-            hardwareIdx++;
         }
     }
-
-}
-
-int HardwareMeasure::GetHardwareIndex(std::string identifier)
-{
-    auto it = IdentifierToIdx.find(identifier);
-    return it == IdentifierToIdx.end() ? -1 : it->second.first;
-}
-
-int HardwareMeasure::GetHardwareFeatureIndex(std::string identifier)
-{
-    auto it = IdentifierToIdx.find(identifier);
-    return it == IdentifierToIdx.end() ? -1 : it->second.second;
 }
 #elif __linux__
 
@@ -721,7 +712,6 @@ HardwareMeasure::HardwareMeasure()
             continue;
         }
 
-        NewDev.DeviceIndex = ChipID;
 
         const chip_name& chip = detected_chips[ChipID];
 
@@ -747,16 +737,18 @@ HardwareMeasure::HardwareMeasure()
                             FTRName = (BaseFeatureName + " "+ std::string(SubFTR.name().c_str()));
                         HardwareFeature feature;
                         feature.Name = FTRName;
+                        /* chip names carry the bus address, so chip + feature position + subfeature name is stable */
+                        feature.Identifier = "hwmon/" + NewDev.TrackDeviceName + "/" + std::to_string(ChipFeatureID) + "/" + std::string(SubFTR.name().c_str());
                         feature.GetMeasure = [this, chip, ChipFeatureID, SubFeatureID]()
                         {
                             try
                             {
-                                return chip.features()[ChipFeatureID].subfeatures()[SubFeatureID].read();
+                                return (double) chip.features()[ChipFeatureID].subfeatures()[SubFeatureID].read();
                             }
                             catch (const sensors::io_error &ex)
                             {
                                 printf("[OpenRGBHardwareSyncPlugin] sensors::io_error while reading value: %s\n", ex.what());
-                                return 0.;
+                                return std::numeric_limits<double>::quiet_NaN();
                             }
                         };
 
@@ -784,10 +776,10 @@ HardwareMeasure::HardwareMeasure()
 
     Hardware RamDev;
     RamDev.TrackDeviceName = "Ram usage";
-    RamDev.DeviceIndex = 0;
 
     HardwareFeature feature;
     feature.Name = "Percent usage";
+    feature.Identifier = "ram/percent";
     feature.GetMeasure = [this](){return GetRamUsagePercent();};
     RamDev.features.push_back(feature);
 
@@ -795,10 +787,10 @@ HardwareMeasure::HardwareMeasure()
 
     Hardware CPU;
     CPU.TrackDeviceName = "CPU";
-    CPU.DeviceIndex = 0;
 
     HardwareFeature cpu_rate_feature;
     cpu_rate_feature.Name = "CPU rate";
+    cpu_rate_feature.Identifier = "cpu/rate";
     cpu_rate_feature.GetMeasure = [this](){return GetCPURate();};
 
     CPU.features.push_back(cpu_rate_feature);
@@ -824,7 +816,7 @@ double HardwareMeasure::GetRamUsagePercent()
             return 100.0f * (MemTotal - MemAvailable) / MemTotal;
         }
 
-        return 0.;
+        return std::numeric_limits<double>::quiet_NaN();
     }
     else
     {
@@ -919,7 +911,7 @@ double HardwareMeasure::GetNvidiaField(const std::string& gpu_index, int field)
         nvidia_cached_index = gpu_index;
         for(double& v : nvidia_values)
         {
-            v = 0.0;
+            v = std::numeric_limits<double>::quiet_NaN();
         }
 
         std::string result;
@@ -948,7 +940,7 @@ double HardwareMeasure::GetNvidiaField(const std::string& gpu_index, int field)
             }
             catch(...)
             {
-                nvidia_values[i] = 0.0;
+                nvidia_values[i] = std::numeric_limits<double>::quiet_NaN();
             }
 
             if(comma == std::string::npos)
@@ -1004,9 +996,11 @@ void HardwareMeasure::AddNvidiaGPUMeasurements()
 
     GPU.TrackDeviceName = gpu_name;
 
+    std::string gpu_id;
+
     try
     {
-        GPU.DeviceIndex = std::stoi(gpu_index);
+        gpu_id = std::to_string(std::stoi(gpu_index));    /* the index must be numeric */
     }
     catch(const std::invalid_argument& e)
     {
@@ -1022,6 +1016,7 @@ void HardwareMeasure::AddNvidiaGPUMeasurements()
         const std::string& feature = features[fi];
         HardwareFeature gpu_feature;
         gpu_feature.Name = feature;
+        gpu_feature.Identifier = "nvidia/" + gpu_id + "/" + feature;
 
         const int field = (int)fi;
         gpu_feature.GetMeasure = [this, gpu_index, field]()
@@ -1039,23 +1034,17 @@ void HardwareMeasure::AddLoadAverages()
 {
     Hardware LoadAverages;
     LoadAverages.TrackDeviceName = "Load Averages";
-    LoadAverages.DeviceIndex = 0;
 
-    HardwareFeature load_1min_feature;
-    load_1min_feature.Name = "Load 1min";
-    load_1min_feature.GetMeasure = [this](){return GetLoadAverage(0);};
+    static const char* const windows[3] = {"1min", "5min", "15min"};
 
-    HardwareFeature load_5min_feature;
-    load_5min_feature.Name = "Load 5min";
-    load_5min_feature.GetMeasure = [this](){return GetLoadAverage(1);};
-
-    HardwareFeature load_15min_feature;
-    load_15min_feature.Name = "Load 15min";
-    load_15min_feature.GetMeasure = [this](){return GetLoadAverage(2);};
-
-    LoadAverages.features.push_back(load_1min_feature);
-    LoadAverages.features.push_back(load_5min_feature);
-    LoadAverages.features.push_back(load_15min_feature);
+    for(int i = 0; i < 3; i++)
+    {
+        HardwareFeature load_feature;
+        load_feature.Name       = std::string("Load ") + windows[i];
+        load_feature.Identifier = std::string("loadavg/") + windows[i];
+        load_feature.GetMeasure = [this, i](){return GetLoadAverage(i);};
+        LoadAverages.features.push_back(load_feature);
+    }
 
     HardwareList.push_back(LoadAverages);
 }
@@ -1069,7 +1058,7 @@ double HardwareMeasure::GetLoadAverage(int index)
     }
     else
     {
-        return 0.0;
+        return std::numeric_limits<double>::quiet_NaN();
     }
 }
 
