@@ -91,7 +91,7 @@ jobs:
         working-directory: build
         run: nmake -f Makefile.Release
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: OpenRGBHardwareSyncPlugin-${{ matrix.name }}
           path: build/release/OpenRGBHardwareSyncPlugin.dll
