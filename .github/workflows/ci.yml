@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parser-test:
+    name: Parser test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      # Header-only code, no submodules needed.
+      - uses: actions/checkout@v4
+
+      - name: Build and run (g++)
+        if: runner.os == 'Linux'
+        run: |
+          g++ -std=c++17 -Wall -I. tests/metrics_parser_test.cpp -o metrics_parser_test
+          ./metrics_parser_test | tee out.txt
+          grep -qx "all passed" out.txt
+
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Build and run (MSVC)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          cl /nologo /EHsc /std:c++17 /I. tests\metrics_parser_test.cpp
+          metrics_parser_test.exe > out.txt
+          type out.txt
+          findstr /x /c:"all passed" out.txt
+
+  build-windows:
+    name: Windows build (${{ matrix.name }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default
+            config: ""
+          - name: with_lhwm
+            config: "CONFIG+=with_lhwm"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0 # the .pro counts commits since the last release tag
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Add NETFX SDK libs (mscoree.lib, needed by with_lhwm)
+        if: matrix.name == 'with_lhwm'
+        shell: pwsh
+        run: |
+          $lib = "${env:ProgramFiles(x86)}\Windows Kits\NETFXSDK\4.8.1\Lib\um\x64"
+          if (-not (Test-Path "$lib\mscoree.lib")) { throw "mscoree.lib not found in $lib" }
+          "LIB=$env:LIB;$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Configure
+        shell: cmd
+        run: |
+          mkdir build
+          cd build
+          qmake ..\OpenRGBHardwareSyncPlugin.pro -spec win32-msvc CONFIG+=release ${{ matrix.config }}
+
+      - name: Build
+        shell: cmd
+        working-directory: build
+        run: nmake -f Makefile.Release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenRGBHardwareSyncPlugin-${{ matrix.name }}
+          path: build/release/OpenRGBHardwareSyncPlugin.dll
+          if-no-files-found: error
